@@ -127,7 +127,7 @@ class _Client:
 
 def _setup(hass: HomeAssistant, serial: str | None):
     entry = MockConfigEntry(
-        domain=DOMAIN, data={CONF_METER_ID: "1lgz0066813671", CONF_INSTANCE_ID: 1}
+        domain=DOMAIN, data={CONF_METER_ID: "1lgz0000000001", CONF_INSTANCE_ID: 1}
     )
     entry.add_to_hass(hass)
     registry = dr.async_get(hass)
@@ -141,7 +141,7 @@ def _setup(hass: HomeAssistant, serial: str | None):
 
 
 async def test_the_meter_number_left_by_3_9_2_is_cleared(hass: HomeAssistant):
-    registry, device, _client, coord = _setup(hass, "1lgz0066813671")
+    registry, device, _client, coord = _setup(hass, "1lgz0000000001")
     coord.async_note_gateway()
     # Empty rather than wrong until the gateway names itself.
     assert registry.async_get(device.id).serial_number is None
@@ -149,12 +149,12 @@ async def test_the_meter_number_left_by_3_9_2_is_cleared(hass: HomeAssistant):
 
 
 async def test_the_gateway_id_becomes_the_serial_number(hass: HomeAssistant):
-    registry, device, client, coord = _setup(hass, "1lgz0066813671")
-    client.gateway_id = "EPPC0206811718"
+    registry, device, client, coord = _setup(hass, "1lgz0000000001")
+    client.gateway_id = "EPPC0000000001"
     client.firmware_version = "00931-34864"
     coord.async_note_gateway()
     device = registry.async_get(device.id)
-    assert device.serial_number == "EPPC0206811718"
+    assert device.serial_number == "EPPC0000000001"
     assert device.sw_version == "00931-34864"
 
     # After a restart the client knows nothing yet: the device page keeps the
@@ -162,18 +162,18 @@ async def test_the_gateway_id_becomes_the_serial_number(hass: HomeAssistant):
     client.gateway_id = None
     client.firmware_version = None
     coord.async_note_gateway()
-    assert registry.async_get(device.id).serial_number == "EPPC0206811718"
-    assert coord.gateway_id == "EPPC0206811718"
+    assert registry.async_get(device.id).serial_number == "EPPC0000000001"
+    assert coord.gateway_id == "EPPC0000000001"
 
     # A swapped gateway names itself with the next signed answer.
-    client.gateway_id = "EPPC0203971217"
+    client.gateway_id = "EPPC0000000002"
     coord.async_note_gateway()
-    assert registry.async_get(device.id).serial_number == "EPPC0203971217"
+    assert registry.async_get(device.id).serial_number == "EPPC0000000002"
 
 
 async def test_meter_number_has_its_own_entity(hass: HomeAssistant):
     entry = MockConfigEntry(
-        domain=DOMAIN, data={CONF_METER_ID: "1lgz0066813671", CONF_INSTANCE_ID: 2}
+        domain=DOMAIN, data={CONF_METER_ID: "1lgz0000000001", CONF_INSTANCE_ID: 2}
     )
     entry.add_to_hass(hass)
     entry.runtime_data = MagicMock()
@@ -183,6 +183,6 @@ async def test_meter_number_has_its_own_entity(hass: HomeAssistant):
     meter = [e for e in added if isinstance(e, SmgwMeterNumberSensor)]
     assert len(meter) == 1
     assert meter[0].unique_id == "smgw_meter2_meter_number"
-    assert meter[0].native_value == "1LGZ0066813671"  # as on the label
+    assert meter[0].native_value == "1LGZ0000000001"  # as on the label
     # No entity sets a serial number any more: the coordinator owns it.
     assert all("serial_number" not in e.device_info for e in added)

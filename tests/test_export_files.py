@@ -242,19 +242,19 @@ def _definition(tmp_path, **extra) -> list[str]:
 
 def test_definition_names_gateway_and_firmware(tmp_path):
     lines = _definition(
-        tmp_path, gateway_id="eppc0206811718", firmware="00950-34900"
+        tmp_path, gateway_id="eppc0000000001", firmware="00950-34900"
     )
     assert lines[3].startswith("Zähler: 1lgz0072999211")
     assert lines[4] == (
-        "Gateway: eppc0206811718    Firmware beim Export: 00950-34900"
+        "Gateway: eppc0000000001    Firmware beim Export: 00950-34900"
     )
     assert lines[5] == ""  # the blank line before the next block stays
     assert lines[6] == "Tagesendwert"
 
 
 def test_definition_leaves_out_what_is_unknown(tmp_path):
-    assert "Gateway: eppc0206811718" in _definition(
-        tmp_path, gateway_id="eppc0206811718", firmware=""
+    assert "Gateway: eppc0000000001" in _definition(
+        tmp_path, gateway_id="eppc0000000001", firmware=""
     )
     lines = _definition(tmp_path)
     # Neither known: the layout is the one from before 3.9.2.
