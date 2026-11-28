@@ -61,6 +61,7 @@ from .const import (
     switch_key,
 )
 from .downloads import async_remove_expired_exports
+from .gateway_id import normalize_gateway_id
 from .smgw_client import (
     CMS_EXPORT_READ_TIMEOUT_S,
     DailyData,
@@ -785,7 +786,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 f"Failed to fetch SMGW data for {yesterday}: {err}"
             ) from err
         finally:
-            self._async_note_firmware()
+            self.async_note_gateway()
 
         # A successful fetch clears any prior "no recent data" repair issue
         # (idempotent: a no-op when none exists).
@@ -1101,7 +1102,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_domain=DOMAIN, translation_key="cms_download_failed"
             ) from err
         finally:
-            self._async_note_firmware()
+            self.async_note_gateway()
 
     async def async_export_log(
         self, from_dt: datetime, to_dt: datetime
@@ -1126,7 +1127,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_domain=DOMAIN, translation_key="log_download_failed"
             ) from err
         finally:
-            self._async_note_firmware()
+            self.async_note_gateway()
 
     @property
     def firmware_version(self) -> str | None:
@@ -1146,28 +1147,55 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             identifiers={(DOMAIN, device_slug(instance_id))}
         )
 
-    @callback
-    def _async_note_firmware(self) -> None:
-        """Show the firmware of the last login on the device page.
+    @property
+    def gateway_id(self) -> str | None:
+        """Gateway id (the SMGW's serial number), if known.
 
-        Runs after every gateway contact, so an update of the gateway shows up
-        with the next nightly fetch. No extra request: the login page carries
-        the firmware anyway.
+        From the last signed answer, else from the device page, where the
+        previous run left it.
         """
-        firmware = self._client.firmware_version
-        if not firmware:
-            return
+        if gateway_id := self._client.gateway_id:
+            return gateway_id
         device = self._device_entry()
-        if device is None or device.sw_version == firmware:
+        return normalize_gateway_id(device.serial_number) if device else None
+
+    @callback
+    def async_note_gateway(self) -> None:
+        """Show the gateway's firmware and id on the device page.
+
+        Runs after every gateway contact and once after the sensors are set
+        up, so an update or a swap of the gateway shows up with the next
+        contact. Firmware comes from the login page, the id from the
+        signature of an export (the nightly fetch reads one while the id is
+        unknown). Until the id is known the serial number stays empty: up to
+        3.9.2 it held the meter number, which is shown by its own entity now.
+        """
+        device = self._device_entry()
+        if device is None:
             return
-        if device.sw_version:
-            _LOGGER.info(
-                "SMGW firmware changed from %s to %s",
-                device.sw_version, firmware,
-            )
-        dr.async_get(self.hass).async_update_device(
-            device.id, sw_version=firmware
-        )
+        changes: dict[str, str | None] = {}
+        firmware = self._client.firmware_version
+        if firmware and device.sw_version != firmware:
+            if device.sw_version:
+                _LOGGER.info(
+                    "SMGW firmware changed from %s to %s",
+                    device.sw_version, firmware,
+                )
+            changes["sw_version"] = firmware
+        gateway_id = self._client.gateway_id
+        if gateway_id and device.serial_number != gateway_id:
+            if normalize_gateway_id(device.serial_number):
+                _LOGGER.info(
+                    "SMGW id changed from %s to %s",
+                    device.serial_number, gateway_id,
+                )
+            changes["serial_number"] = gateway_id
+        elif device.serial_number and not normalize_gateway_id(
+            device.serial_number
+        ):
+            changes["serial_number"] = None
+        if changes:
+            dr.async_get(self.hass).async_update_device(device.id, **changes)
 
     @staticmethod
     def _daily_data_to_dict(

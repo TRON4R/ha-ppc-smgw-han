@@ -214,6 +214,7 @@ class _FetchStub:
 
     zones = None
     firmware_version = None  # the login page named none
+    gateway_id = None  # no signed answer yet
 
     def __init__(self, *, result=None, exc=None):
         self._result = result

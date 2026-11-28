@@ -275,6 +275,9 @@
       },
       "device_id": {
         "name": "Device ID"
+      },
+      "meter_number": {
+        "name": "Meter number"
       }
     }
   },

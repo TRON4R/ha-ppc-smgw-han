@@ -175,6 +175,9 @@ When your metering point operator swaps the physical meter in your basement, you
 | Meter consumption tariff switch *N* | Absolute reading at each inner switch point (one sensor per switch point) | `energy` | `total_increasing` |
 | Meter feed-in previous day closing | Absolute export reading at the end of the previous day (midnight) | `energy` | `total_increasing` |
 | Daily date | Date of the last fetched data | `date` | — |
+| Meter number | Number of the meter being read (diagnostic); its history shows a meter swap | — | — |
+
+The **device page** shows the gateway's serial number (the SMGW id, e.g. `EPPC0206811718`) and its firmware. The gateway shows its id on no page of its web interface, only in the signature of its exports. The integration therefore reads it with a short 15-minute export during the first nightly fetch after Home Assistant starts (in the same session, no extra login) and refreshes it with every export. Until then the field stays empty.
 
 
 ## 📤 Data export for user-defined time ranges

@@ -275,6 +275,9 @@
       },
       "device_id": {
         "name": "Geräte-ID"
+      },
+      "meter_number": {
+        "name": "Zählernummer"
       }
     }
   },

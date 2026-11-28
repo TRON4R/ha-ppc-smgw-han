@@ -379,5 +379,9 @@ async def test_workbook_names_the_signing_gateway_and_firmware(
         ]["A"]
     ]
     assert (
-        "Gateway: eppc0215990320    Firmware beim Export: 00950-34900" in lines
+        "Gateway: EPPC0215990320    Firmware beim Export: 00950-34900" in lines
     )
+    # Both numbers in upper case, like on their labels; the filename keeps the
+    # gateway's lower case.
+    assert any(line.startswith("Zähler: 1LGZ0072999211") for line in lines)
+    assert "1lgz0072999211" in name

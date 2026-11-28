@@ -17,6 +17,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .const import OBIS_EXPORT, OBIS_IMPORT
+from .gateway_id import gateway_id_from_cms
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -398,6 +399,9 @@ class SmgwClient:
         # Firmware from the footer of the last login page (None before the
         # first login or if the footer had none).
         self._firmware: str | None = None
+        # Gateway id from the signature of the last signed answer (None until
+        # one arrived; see gateway_id.py for why no page can tell it).
+        self._gateway_id: str | None = None
         # Serializes all SMGW sessions. The SMGW allows only one active
         # session per account, so the nightly daily fetch, user-triggered
         # exports and config-flow validation must not run concurrently —
@@ -472,6 +476,15 @@ class SmgwClient:
     def firmware_version(self) -> str | None:
         """Firmware the gateway reported at the last login, if any."""
         return self._firmware
+
+    @property
+    def gateway_id(self) -> str | None:
+        """Id of the gateway that signed the last signed answer, if any."""
+        return self._gateway_id
+
+    def _remember_gateway_id(self, content: bytes) -> None:
+        if gateway_id := gateway_id_from_cms(content):
+            self._gateway_id = gateway_id
 
     async def _post(self, data: dict) -> str:
         """Send a POST request with the current session.
@@ -1005,7 +1018,10 @@ class SmgwClient:
                     f"No meter readings found for {target_date}"
                 )
 
-            return self._process_readings(target_date, all_readings, zones)
+            daily_data = self._process_readings(target_date, all_readings, zones)
+            if self._gateway_id is None:
+                await self._read_gateway_id(target_date, target_meter_id)
+            return daily_data
 
         finally:
             await self._logout()
@@ -1040,24 +1056,8 @@ class SmgwClient:
 
         try:
             await self._login()
-            mid_dropdown, _meter_id = await self._navigate_to_meter(
-                target_meter_id
-            )
-            mid = await self._get_meter_values_mid(mid_dropdown)
-
-            from_str = from_dt.strftime("%Y-%m-%d %H:%M:%S")
-            to_str = to_dt.strftime("%Y-%m-%d %H:%M:%S")
-            _LOGGER.debug(
-                "Downloading CMS export %s .. %s", from_str, to_str
-            )
-            content, filename = await self._post_binary(
-                {
-                    "action": "exportMeterValues",
-                    "mid": mid,
-                    "from": from_str,
-                    "to": to_str,
-                },
-                timeout=CMS_EXPORT_TIMEOUT,
+            content, filename = await self._export_meter_values(
+                from_dt, to_dt, target_meter_id
             )
             # An empty body is not an error here: a range entirely before the
             # meter's first reading legitimately returns no CMS. run_export
@@ -1069,6 +1069,52 @@ class SmgwClient:
             return content, filename
         finally:
             await self._logout()
+
+    async def _export_meter_values(
+        self,
+        from_dt: datetime,
+        to_dt: datetime,
+        target_meter_id: str | None,
+    ) -> tuple[bytes, str | None]:
+        """``exportMeterValues`` inside an open session; notes the signer."""
+        mid_dropdown, _meter_id = await self._navigate_to_meter(target_meter_id)
+        mid = await self._get_meter_values_mid(mid_dropdown)
+
+        from_str = from_dt.strftime("%Y-%m-%d %H:%M:%S")
+        to_str = to_dt.strftime("%Y-%m-%d %H:%M:%S")
+        _LOGGER.debug("Downloading CMS export %s .. %s", from_str, to_str)
+        content, filename = await self._post_binary(
+            {
+                "action": "exportMeterValues",
+                "mid": mid,
+                "from": from_str,
+                "to": to_str,
+            },
+            timeout=CMS_EXPORT_TIMEOUT,
+        )
+        self._remember_gateway_id(content)
+        return content, filename
+
+    async def _read_gateway_id(
+        self, day: date, target_meter_id: str | None
+    ) -> None:
+        """Learn the gateway id from a 15-minute export in the open session.
+
+        No page shows the id, only the signature of an export (see
+        gateway_id.py). The nightly fetch calls this while the id is unknown,
+        i.e. once after every start of Home Assistant; exports refresh it
+        anyway. A failure is logged and never fails the nightly fetch.
+        """
+        start = datetime.combine(day, time(0, 0))
+        try:
+            await self._export_meter_values(
+                start, start + timedelta(minutes=15), target_meter_id
+            )
+        except Exception as err:
+            _LOGGER.info("Could not read the gateway id this time: %s", err)
+            return
+        if self._gateway_id is None:
+            _LOGGER.info("The 15-minute export named no gateway id")
 
     async def async_export_log(
         self, from_dt: datetime, to_dt: datetime
@@ -1181,6 +1227,8 @@ class SmgwClient:
             }
         )
         kind, count = classify_log_export(response.content)
+        if kind == "cms":
+            self._remember_gateway_id(response.content)
         # Anything but a signed file is logged at INFO with what the gateway
         # actually said: how it answers an empty range was never observed,
         # and the status of a refusal was never captured.

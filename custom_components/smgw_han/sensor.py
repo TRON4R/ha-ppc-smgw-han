@@ -193,6 +193,25 @@ def _remove_stale_dynamic_entities(
                 registry.async_remove(reg_entry.entity_id)
 
 
+def _device_info(config_entry: SmgwConfigEntry) -> DeviceInfo:
+    """The gateway device all entities of an entry belong to.
+
+    No serial number here: it is the gateway id, which only the gateway's
+    signature names. The coordinator writes it (and the firmware) into the
+    device registry once known; leaving the key out keeps that value when
+    the entities are set up again. Up to 3.9.2 it held the meter number,
+    which now has its own entity (SmgwMeterNumberSensor).
+    """
+    instance_id = config_entry.data.get(CONF_INSTANCE_ID, 1)
+    custom_name = (config_entry.data.get(CONF_DEVICE_NAME) or "").strip()
+    return DeviceInfo(
+        identifiers={(DOMAIN, device_slug(instance_id))},
+        name=custom_name or DEFAULT_DEVICE_NAME,
+        manufacturer="PPC",
+        model="Smart Meter Gateway",
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: SmgwConfigEntry,
@@ -216,6 +235,7 @@ async def async_setup_entry(
         for description in (*SENSOR_DESCRIPTIONS, *dynamic)
     ]
     entities.append(SmgwDeviceIdSensor(config_entry))
+    entities.append(SmgwMeterNumberSensor(config_entry))
 
     async_add_entities(entities)
 
@@ -247,17 +267,8 @@ class SmgwSensor(CoordinatorEntity[SmgwCoordinator], SensorEntity):
         # reused if an entry is deleted and re-added, so historical statistics
         # carry over after a physical meter swap.
         instance_id = config_entry.data.get(CONF_INSTANCE_ID, 1)
-        slug = device_slug(instance_id)
-        self._attr_unique_id = f"{slug}_{description.key}"
-        meter_id = config_entry.data.get(CONF_METER_ID)
-        custom_name = (config_entry.data.get(CONF_DEVICE_NAME) or "").strip()
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, slug)},
-            name=custom_name or DEFAULT_DEVICE_NAME,
-            manufacturer="PPC",
-            model="Smart Meter Gateway",
-            serial_number=meter_id,
-        )
+        self._attr_unique_id = f"{device_slug(instance_id)}_{description.key}"
+        self._attr_device_info = _device_info(config_entry)
 
     @property
     def native_value(self) -> Any:
@@ -313,17 +324,8 @@ class SmgwDeviceIdSensor(SensorEntity):
     def __init__(self, config_entry: SmgwConfigEntry) -> None:
         """Initialize the device-id sensor."""
         instance_id = config_entry.data.get(CONF_INSTANCE_ID, 1)
-        slug = device_slug(instance_id)
-        self._attr_unique_id = f"{slug}_device_id"
-        meter_id = config_entry.data.get(CONF_METER_ID)
-        custom_name = (config_entry.data.get(CONF_DEVICE_NAME) or "").strip()
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, slug)},
-            name=custom_name or DEFAULT_DEVICE_NAME,
-            manufacturer="PPC",
-            model="Smart Meter Gateway",
-            serial_number=meter_id,
-        )
+        self._attr_unique_id = f"{device_slug(instance_id)}_device_id"
+        self._attr_device_info = _device_info(config_entry)
 
     async def async_added_to_hass(self) -> None:
         """Publish the device registry id once the entity is registered."""
@@ -331,3 +333,28 @@ class SmgwDeviceIdSensor(SensorEntity):
         if self.registry_entry and self.registry_entry.device_id:
             self._attr_native_value = self.registry_entry.device_id
             self.async_write_ha_state()
+
+
+class SmgwMeterNumberSensor(SensorEntity):
+    """Diagnostic sensor with the number of the meter this entry reads.
+
+    The device is the gateway; its serial number is the gateway id. The meter
+    ("1lgz0066813671") is a device of its own behind the gateway and changes
+    on a meter swap, which this entity's history then shows.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "meter_number"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_icon = "mdi:meter-electric"
+
+    def __init__(self, config_entry: SmgwConfigEntry) -> None:
+        """Initialize the meter-number sensor."""
+        instance_id = config_entry.data.get(CONF_INSTANCE_ID, 1)
+        self._attr_unique_id = f"{device_slug(instance_id)}_meter_number"
+        self._attr_device_info = _device_info(config_entry)
+        # Upper case like on the meter's label; the gateway itself writes
+        # it in lower case, and so does everything that matches it.
+        self._attr_native_value = (
+            config_entry.data.get(CONF_METER_ID) or ""
+        ).upper() or None

@@ -67,6 +67,7 @@ class _StubClient:
     """Client stub whose CMS download always raises the given exception."""
 
     firmware_version = None  # the login page named none
+    gateway_id = None  # no signed answer yet
 
     def __init__(self, exc: Exception) -> None:
         self._exc = exc
@@ -88,6 +89,7 @@ class _FetchStub:
     """Client stub for the daily fetch: returns ``result`` or raises ``exc``."""
 
     firmware_version = None  # the login page named none
+    gateway_id = None  # no signed answer yet
 
     def __init__(self, *, result: DailyData | None = None,
                  exc: Exception | None = None) -> None:
