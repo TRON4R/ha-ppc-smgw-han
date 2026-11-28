@@ -172,6 +172,10 @@ async def async_setup_entry(
     entry.runtime_data = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # The device exists now (created with the sensors): fill in what a fetch
+    # during setup learned, and clear the meter number that versions up to
+    # 3.9.2 put into the gateway's serial number field.
+    coordinator.async_note_gateway()
 
     return True
 

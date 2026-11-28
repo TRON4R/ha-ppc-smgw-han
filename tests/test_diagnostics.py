@@ -21,7 +21,9 @@ def _entry(**data) -> SimpleNamespace:
     return SimpleNamespace(
         data=data,
         runtime_data=SimpleNamespace(
-            data={"date": "2026-10-29"}, firmware_version="00950-34900"
+            data={"date": "2026-10-29"},
+            firmware_version="00931-34864",
+            gateway_id="EPPC0206811718",
         ),
     )
 
@@ -57,9 +59,12 @@ async def test_the_config_entry_itself_is_not_changed():
     assert entry.data[CONF_METER_ID] == METER_ID
 
 
-async def test_firmware_is_in_the_output():
+async def test_firmware_and_masked_gateway_id_are_in_the_output():
     result = await async_get_config_entry_diagnostics(None, _entry())
-    assert result["firmware_version"] == "00950-34900"
+    assert result["firmware_version"] == "00931-34864"
+    # Masked like the meter number: kind and maker stay readable.
+    assert result["gateway_id"] == "EPPC**********"
+    assert "0206811718" not in str(result)
 
 
 async def test_entry_without_meter_id_still_works():

@@ -48,7 +48,7 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.util import dt as dt_util
 
 from .aggregation import DailySummary, build_daily_summary
-from .cms_parser import gateway_id_from_cms, parse_cms_readings
+from .cms_parser import parse_cms_readings
 from .const import (
     ATTR_DEVICE_ID,
     ATTR_DOWNLOAD_CMS,
@@ -66,6 +66,7 @@ from .const import (
 )
 from .downloads import export_links, new_export_dir, valid_until_label
 from .export_files import write_cms_zip, write_readings_csv, write_xlsx
+from .gateway_id import gateway_id_from_cms
 from .smgw_client import MeterReading, TariffZones, _visible_text, utc_instant
 
 _LOGGER = logging.getLogger(__name__)

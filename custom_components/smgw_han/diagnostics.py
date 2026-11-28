@@ -35,8 +35,12 @@ async def async_get_config_entry_diagnostics(
     if isinstance(meter_id, str):
         config_entry_data[CONF_METER_ID] = _mask_meter_id(meter_id)
 
+    # The gateway id identifies one device like the meter number; the first
+    # characters ("EPPC" = gateway, PPC) stay readable the same way.
+    gateway_id = coordinator.gateway_id
     return {
         "config_entry_data": config_entry_data,
+        "gateway_id": _mask_meter_id(gateway_id) if gateway_id else None,
         "firmware_version": coordinator.firmware_version,
         "coordinator_data": coordinator.data,
     }

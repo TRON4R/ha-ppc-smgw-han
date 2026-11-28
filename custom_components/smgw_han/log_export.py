@@ -27,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .downloads import export_links, new_export_dir
 from .export_files import write_cms_zip, write_log_csv, write_log_xlsx
+from .gateway_id import normalize_gateway_id
 from .log_parser import (
     LogEntry,
     count_shortfalls,
@@ -205,7 +206,11 @@ async def run_log_export(
 
     fmt = "%Y-%m-%d %H:%M:%S"
     meta = {
-        "gateway_id": processed.gateway_id,
+        # Upper case like on the device page; the filename below keeps the
+        # log's own lower case.
+        "gateway_id": (
+            normalize_gateway_id(processed.gateway_id) or processed.gateway_id
+        ),
         # As reported at this export's login, not when the entries were written.
         "firmware": coordinator.firmware_version or "",
         "from": from_dt.strftime(fmt),

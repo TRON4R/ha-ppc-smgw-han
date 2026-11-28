@@ -379,5 +379,5 @@ async def test_workbook_names_the_signing_gateway_and_firmware(
         ]["A"]
     ]
     assert (
-        "Gateway: eppc0215990320    Firmware beim Export: 00950-34900" in lines
+        "Gateway: EPPC0215990320    Firmware beim Export: 00950-34900" in lines
     )
