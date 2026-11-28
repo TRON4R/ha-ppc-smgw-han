@@ -23,7 +23,7 @@ def _entry(**data) -> SimpleNamespace:
         runtime_data=SimpleNamespace(
             data={"date": "2026-10-29"},
             firmware_version="00931-34864",
-            gateway_id="EPPC0206811718",
+            gateway_id="EPPC0000000001",
         ),
     )
 
@@ -64,7 +64,7 @@ async def test_firmware_and_masked_gateway_id_are_in_the_output():
     assert result["firmware_version"] == "00931-34864"
     # Masked like the meter number: kind and maker stay readable.
     assert result["gateway_id"] == "EPPC**********"
-    assert "0206811718" not in str(result)
+    assert "0000000001" not in str(result)
 
 
 async def test_entry_without_meter_id_still_works():

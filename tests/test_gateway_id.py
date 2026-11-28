@@ -33,8 +33,8 @@ def test_gateway_id_is_none_without_a_signature():
 
 def test_gateway_id_stops_at_the_der_length_byte():
     # In the certificate the name follows its length byte (0x13 = 19 chars).
-    raw = b"<?xml ...>\x06\x03U\x04\x03\x13\x13EPPC0206811718.SMGW1\x120"
-    assert gateway_id_from_cms(raw) == "EPPC0206811718"
+    raw = b"<?xml ...>\x06\x03U\x04\x03\x13\x13EPPC0000000001.SMGW1\x120"
+    assert gateway_id_from_cms(raw) == "EPPC0000000001"
 
 
 def test_a_name_without_the_id_format_is_not_taken():
@@ -44,11 +44,11 @@ def test_a_name_without_the_id_format_is_not_taken():
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("EPPC0206811718", "EPPC0206811718"),
-        ("eppc0206811718", "EPPC0206811718"),  # the log writes it in lower case
-        (" EPPC0206811718 ", "EPPC0206811718"),
-        ("1lgz0066813671", None),  # a meter number, as 3.9.2 showed it
-        ("ECPR0000192562X", None),  # too long
+        ("EPPC0000000001", "EPPC0000000001"),
+        ("eppc0000000001", "EPPC0000000001"),  # the log writes it in lower case
+        (" EPPC0000000001 ", "EPPC0000000001"),
+        ("1lgz0000000001", None),  # a meter number, as 3.9.2 showed it
+        ("ECPR0000000001X", None),  # too long
         ("EPPC020681171", None),  # too short
         ("", None),
         (None, None),

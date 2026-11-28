@@ -177,7 +177,7 @@ Wenn der Messstellenbetreiber den physischen Zähler im Keller tauscht, kannst d
 | Tagesdatum | Datum der zuletzt abgerufenen Daten | `date` | — |
 | Zählernummer | Nummer des ausgelesenen Zählers (Diagnose); ihr Verlauf zeigt einen Zählertausch | — | — |
 
-Auf der **Geräteseite** stehen die Seriennummer des Gateways (die SMGW-ID, z. B. `EPPC0206811718`) und seine Firmware. Die SMGW-ID zeigt das Gateway auf keiner Seite seiner Weboberfläche, sie steht nur in der Signatur seiner Exporte. Die Integration liest sie deshalb beim ersten nächtlichen Abruf nach einem Start von Home Assistant mit einem kurzen Export über 15 Minuten aus (in derselben Sitzung, ohne zusätzliche Anmeldung) und frischt sie bei jedem Export auf. Bis dahin bleibt das Feld leer.
+Auf der **Geräteseite** stehen die Seriennummer des Gateways (die SMGW-ID, z. B. `EPPC**********`) und seine Firmware. Die SMGW-ID zeigt das Gateway auf keiner Seite seiner Weboberfläche, sie steht nur in der Signatur seiner Exporte. Die Integration liest sie deshalb beim ersten nächtlichen Abruf nach einem Start von Home Assistant mit einem kurzen Export über 15 Minuten aus (in derselben Sitzung, ohne zusätzliche Anmeldung) und frischt sie bei jedem Export auf. Bis dahin bleibt das Feld leer.
 
 ## 📤 Datenexport für beliebige Zeiträume
 

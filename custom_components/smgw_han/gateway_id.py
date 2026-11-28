@@ -1,4 +1,4 @@
-"""The gateway's id ("EPPC0206811718"), the SMGW's serial number.
+"""The gateway's id ("EPPC" + 10 digits), the SMGW's serial number.
 
 No page of the HAN interface shows it (all menu pages checked 2026-11-28).
 The gateway names itself in two places only: the certificate it signs every

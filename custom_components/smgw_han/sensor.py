@@ -339,7 +339,7 @@ class SmgwMeterNumberSensor(SensorEntity):
     """Diagnostic sensor with the number of the meter this entry reads.
 
     The device is the gateway; its serial number is the gateway id. The meter
-    ("1lgz0066813671") is a device of its own behind the gateway and changes
+    ("1lgz" + 10 digits) is a device of its own behind the gateway and changes
     on a meter swap, which this entity's history then shows.
     """
 
