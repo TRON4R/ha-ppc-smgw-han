@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
@@ -186,3 +186,34 @@ async def test_meter_number_has_its_own_entity(hass: HomeAssistant):
     assert meter[0].native_value == "1LGZ0000000001"  # as on the label
     # No entity sets a serial number any more: the coordinator owns it.
     assert all("serial_number" not in e.device_info for e in added)
+
+
+async def test_device_lookup_avoids_the_deprecated_registry_call(
+    hass: HomeAssistant,
+):
+    # async_get_device(identifiers=...) is deprecated and stops working in
+    # Home Assistant 2027.8; the lookup must find the device without it.
+    registry, device, client, coord = _setup(hass, None)
+    client.gateway_id = "EPPC0000000001"
+    with patch.object(
+        dr.DeviceRegistry,
+        "async_get_device",
+        side_effect=AssertionError("deprecated lookup used"),
+    ):
+        coord.async_note_gateway()
+        assert coord.gateway_id == "EPPC0000000001"
+    assert registry.async_get(device.id).serial_number == "EPPC0000000001"
+
+
+async def test_device_lookup_ignores_other_entries_devices(hass: HomeAssistant):
+    # The same identifier on another entry's device must not be touched.
+    registry, device, client, coord = _setup(hass, None)
+    other = MockConfigEntry(domain=DOMAIN, data={CONF_INSTANCE_ID: 1})
+    other.add_to_hass(hass)
+    foreign = registry.async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={(DOMAIN, "smgw_meter9")}
+    )
+    client.gateway_id = "EPPC0000000001"
+    coord.async_note_gateway()
+    assert registry.async_get(device.id).serial_number == "EPPC0000000001"
+    assert registry.async_get(foreign.id).serial_number is None

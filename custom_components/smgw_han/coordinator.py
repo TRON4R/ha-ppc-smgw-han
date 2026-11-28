@@ -1142,9 +1142,25 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return device.sw_version if device else None
 
     def _device_entry(self) -> dr.DeviceEntry | None:
+        """This entry's device, looked up among the entry's own devices.
+
+        Not ``async_get_device(identifiers=...)``: Home Assistant deprecated
+        it (identifiers are no longer unique across config entries; it stops
+        working in 2027.8). ``async_entries_for_config_entry`` exists in
+        every version this integration supports.
+        """
         instance_id = self.config_entry.data.get(CONF_INSTANCE_ID, 1)
-        return dr.async_get(self.hass).async_get_device(
-            identifiers={(DOMAIN, device_slug(instance_id))}
+        identifier = (DOMAIN, device_slug(instance_id))
+        registry = dr.async_get(self.hass)
+        return next(
+            (
+                device
+                for device in dr.async_entries_for_config_entry(
+                    registry, self.config_entry.entry_id
+                )
+                if identifier in device.identifiers
+            ),
+            None,
         )
 
     @property
