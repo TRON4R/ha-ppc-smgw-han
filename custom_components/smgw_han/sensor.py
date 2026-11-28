@@ -353,4 +353,8 @@ class SmgwMeterNumberSensor(SensorEntity):
         instance_id = config_entry.data.get(CONF_INSTANCE_ID, 1)
         self._attr_unique_id = f"{device_slug(instance_id)}_meter_number"
         self._attr_device_info = _device_info(config_entry)
-        self._attr_native_value = config_entry.data.get(CONF_METER_ID)
+        # Upper case like on the meter's label; the gateway itself writes
+        # it in lower case, and so does everything that matches it.
+        self._attr_native_value = (
+            config_entry.data.get(CONF_METER_ID) or ""
+        ).upper() or None

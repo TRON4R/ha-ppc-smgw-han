@@ -746,7 +746,9 @@ async def run_export(
             from_dt.date(), to_dt.date()
         )
         meta = {
-            "meter_id": meter_id or "",
+            # Upper case like on the label and like the gateway line below
+            # it; filenames and the response keep the gateway's lower case.
+            "meter_id": (meter_id or "").upper(),
             # Normally one gateway; listed in order if the parts disagree.
             "gateway_id": ", ".join(
                 dict.fromkeys(part.gateway_id for part in parts if part.gateway_id)

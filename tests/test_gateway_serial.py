@@ -183,6 +183,6 @@ async def test_meter_number_has_its_own_entity(hass: HomeAssistant):
     meter = [e for e in added if isinstance(e, SmgwMeterNumberSensor)]
     assert len(meter) == 1
     assert meter[0].unique_id == "smgw_meter2_meter_number"
-    assert meter[0].native_value == "1lgz0066813671"
+    assert meter[0].native_value == "1LGZ0066813671"  # as on the label
     # No entity sets a serial number any more: the coordinator owns it.
     assert all("serial_number" not in e.device_info for e in added)
