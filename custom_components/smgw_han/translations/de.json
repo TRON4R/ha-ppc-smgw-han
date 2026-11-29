@@ -270,6 +270,9 @@
       "meter_feedin_prev_day_close": {
         "name": "Zählerstand Einspeisung Endstand Vortag"
       },
+      "meter_feedin_switch": {
+        "name": "Zählerstand Einspeisung Tarifwechsel {index}"
+      },
       "date": {
         "name": "Tagesdatum"
       },

@@ -47,11 +47,13 @@ def _enable(enable_custom_integrations):
 def test_dynamic_descriptions_go_matches_legacy_layout():
     descs = _dynamic_descriptions(GO_CONFIG)
     keys = [d.key for d in descs]
-    # Exactly the pre-3.0 dynamic entities: two slots, one switch reading.
+    # The pre-3.0 dynamic entities (two slots, one switch reading) keep their
+    # keys and order; the feed-in reading at the switch time follows them.
     assert keys == [
         "daily_consumption_slot_1",
         "daily_consumption_slot_2",
         "meter_consumption_switch_1",
+        "meter_feedin_switch_1",
     ]
     slot_1 = descs[0]
     assert slot_1.translation_key == "daily_consumption_zone"
@@ -61,6 +63,11 @@ def test_dynamic_descriptions_go_matches_legacy_layout():
     assert switch_1.translation_key == "meter_consumption_switch"
     assert switch_1.translation_placeholders == {"index": "1"}
     assert not switch_1.is_daily_value
+    feedin_1 = descs[3]
+    assert feedin_1.translation_key == "meter_feedin_switch"
+    assert feedin_1.translation_placeholders == {"index": "1"}
+    assert feedin_1.data_key == "meter_feedin_switch_1"
+    assert not feedin_1.is_daily_value
 
 
 def test_dynamic_descriptions_heat_grouped_zones():
@@ -82,6 +89,11 @@ def test_dynamic_descriptions_heat_grouped_zones():
     ]
     assert len(switches) == 6
     assert switches[-1].key == "meter_consumption_switch_6"
+    feedin_switches = [
+        d for d in descs if d.key.startswith("meter_feedin_switch_")
+    ]
+    assert len(feedin_switches) == 6
+    assert feedin_switches[-1].key == "meter_feedin_switch_6"
 
 
 def test_dynamic_descriptions_single_zone():
@@ -109,6 +121,9 @@ async def test_remove_stale_dynamic_entities(hass: HomeAssistant):
         "smgw_meter1_meter_consumption_switch_1",
         "smgw_meter1_meter_consumption_switch_2",
         "smgw_meter1_meter_consumption_switch_6",
+        "smgw_meter1_meter_feedin_switch_1",
+        "smgw_meter1_meter_feedin_switch_2",
+        "smgw_meter1_meter_feedin_switch_6",
     ]
     for uid in uids:
         registry.async_get_or_create(
@@ -128,6 +143,7 @@ async def test_remove_stale_dynamic_entities(hass: HomeAssistant):
         "smgw_meter1_daily_consumption_slot_1",
         "smgw_meter1_daily_consumption_slot_2",
         "smgw_meter1_meter_consumption_switch_1",
+        "smgw_meter1_meter_feedin_switch_1",
     }
 
 

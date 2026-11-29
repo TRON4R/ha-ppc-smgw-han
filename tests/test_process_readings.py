@@ -52,6 +52,8 @@ def test_happy_path_from_fixture(fixture_text):
     assert daily.daily_import_total == 10.0  # 1010.0 - 1000.0
     assert daily.daily_export_total == 3.0  # 503.0 - 500.0
     assert daily.import_boundaries == [1000.0, 1002.5, 1010.0]
+    # 2.8.0 at the same boundaries (00:00, 05:00 switch, next 00:00).
+    assert daily.export_boundaries == [500.0, 500.0, 503.0]
 
 
 def test_heat_zones_sum_same_named_segments():
@@ -109,6 +111,52 @@ def test_import_only_assumes_zero_feedin():
     daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
     assert daily.daily_export_total == 0.0
     assert daily.daily_import_total == 10.0
+    # No 2.8.0 data at all: the per-boundary feed-in readings stay unknown
+    # instead of inheriting the 0.0 fallback of the daily total.
+    assert daily.export_boundaries == [None, None, None]
+
+
+def test_export_only_meter_feedin_switch_readings():
+    # Export-only HAN account (e.g. Bayernwerk issues separate credentials for
+    # import and export): the 2.8.0 readings at every switch time are
+    # resolved, for the Heat layout with six inner boundaries.
+    boundary_values = [
+        (time(0, 0), 500.0),
+        (time(2, 0), 500.0),
+        (time(6, 0), 500.5),
+        (time(12, 0), 504.0),
+        (time(16, 0), 509.0),
+        (time(18, 0), 510.0),
+        (time(21, 0), 510.0),
+    ]
+    readings = [
+        _mr(datetime(2026, 5, 15, t.hour, t.minute, 1), OBIS_EXPORT, v)
+        for t, v in boundary_values
+    ]
+    readings.append(_mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 510.0))
+
+    daily = _client()._process_readings(date(2026, 5, 15), readings, HEAT_ZONES)
+
+    assert daily.export_boundaries == [
+        500.0, 500.0, 500.5, 504.0, 509.0, 510.0, 510.0, 510.0
+    ]
+    assert daily.daily_export_total == 10.0
+    assert daily.daily_import_total == 0.0
+
+
+def test_missing_feedin_switch_reading_is_none_not_an_error():
+    # Feed-in is optional: a gap at an inner switch time must neither reject
+    # the day nor be filled with a guess.
+    readings = [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_IMPORT, 1000.0),
+        _mr(datetime(2026, 5, 15, 5, 0, 1), OBIS_IMPORT, 1002.5),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_IMPORT, 1010.0),
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 500.0),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 503.0),
+    ]
+    daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+    assert daily.export_boundaries == [500.0, None, 503.0]
+    assert daily.daily_export_total == 3.0
 
 
 def _complete_import_day() -> list[MeterReading]:

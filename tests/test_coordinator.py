@@ -177,7 +177,47 @@ def test_daily_data_to_dict_single_zone_has_no_switch_key():
     assert data["daily_consumption_slot_1"] == 10.0
     assert "daily_consumption_slot_2" not in data
     assert not any(key.startswith("meter_consumption_switch_") for key in data)
+    assert not any(key.startswith("meter_feedin_switch_") for key in data)
     assert data["meter_consumption_prev_day_close"] == 1010.0
+
+
+def test_daily_data_to_dict_generates_feedin_switch_keys():
+    # The 2.8.0 readings at the inner boundaries become meter_feedin_switch_{n},
+    # independent of the consumption side (here an export-only HAN account:
+    # no 1.8.0 data, so the consumption switches are the 0.0 fallback).
+    dd = DailyData(
+        date=datetime(2026, 5, 15).date(),
+        import_boundaries=[0.0, 0.0, 0.0],
+        export_midnight=500.0,
+        export_next_midnight=503.0,
+        zone_totals={"Zeitfenster 1": 0.0, "Zeitfenster 2": 0.0},
+        daily_import_total=0.0,
+        daily_export_total=3.0,
+        export_boundaries=[500.0, 502.25, 503.0],
+    )
+    data = SmgwCoordinator._daily_data_to_dict(dd)
+    assert data["meter_feedin_switch_1"] == 502.25
+    assert "meter_feedin_switch_2" not in data
+    assert data["meter_feedin_prev_day_close"] == 503.0
+
+
+def test_daily_data_to_dict_feedin_switch_without_export_data_is_none():
+    # Import-only HAN account: no 2.8.0 reading at the switch time -> None
+    # ("unknown"), never a made-up 0 on a TOTAL_INCREASING sensor.
+    dd = DailyData(
+        date=datetime(2026, 5, 15).date(),
+        import_boundaries=[1000.0, 1002.5, 1010.0],
+        export_midnight=0.0,
+        export_next_midnight=0.0,
+        zone_totals={"Zeitfenster 1": 2.5, "Zeitfenster 2": 7.5},
+        daily_import_total=10.0,
+        daily_export_total=0.0,
+        export_boundaries=[None, None, None],
+    )
+    data = SmgwCoordinator._daily_data_to_dict(dd)
+    assert data["meter_consumption_switch_1"] == 1002.5
+    assert "meter_feedin_switch_1" in data
+    assert data["meter_feedin_switch_1"] is None
 
 
 async def test_prev_day_close_sensors_report_day_end(hass: HomeAssistant):
