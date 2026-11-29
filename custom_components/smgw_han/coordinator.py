@@ -582,6 +582,18 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return value.strftime("%d.%m.%Y")
         return value.isoformat()
 
+    def _fmt_last_success(self, value: str | None) -> str:
+        """The last fetched day for the no-data notice, or that there is none.
+
+        A setup whose very first fetch finds no values has no such day, and
+        a bare "—" there reads like a glitch.
+        """
+        if value:
+            return self._fmt_date(value)
+        if self.hass.config.language.startswith("de"):
+            return "noch kein Tag"
+        return "no day yet"
+
     def _raise_fetch_issue(
         self, translation_key: str, placeholders: dict[str, str]
     ) -> None:
@@ -757,13 +769,11 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # is NOT an auth or connection failure: do not trigger reauth, do not
             # crash, and keep any existing sensor values. Surface it as a
             # self-healing HA repair issue plus a clearly distinct log line.
-            last_date = (
-                self.data.get(SENSOR_DATE) if self.data else None
-            ) or "—"
+            last_date = self.data.get(SENSOR_DATE) if self.data else None
             _LOGGER.warning(
                 "SMGW lieferte keine Tagesdaten für %s "
                 "(zuletzt erfolgreich: %s): %s",
-                yesterday, last_date, err,
+                yesterday, last_date or "—", err,
             )
             ir.async_create_issue(
                 self.hass,
@@ -774,7 +784,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_key=ISSUE_NO_RECENT_DATA,
                 translation_placeholders={
                     "date": self._fmt_date(yesterday),
-                    "last_date": self._fmt_date(last_date),
+                    "last_date": self._fmt_last_success(last_date),
                 },
             )
             # The gateway answered, so a pending connection notice is

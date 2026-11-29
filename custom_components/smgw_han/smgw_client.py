@@ -172,6 +172,45 @@ def _visible_text(content: bytes, limit: int = 200) -> str:
     return text if len(text) <= limit else text[:limit] + " …"
 
 
+# The answer to a meter-value query for a range without values: no values
+# table, only the sentence "Keine Zählerdaten vorhanden" (measured on firmware
+# 00931-34864, 2026-11-29). The log view of the same gateway says "Keine Daten
+# vorhanden." in that situation, so both wordings count.
+_NO_METER_DATA_RE = re.compile(
+    r"Keine\s+(?:Zähler)?daten\s+vorhanden", re.IGNORECASE
+)
+
+# Meter numbers and gateway ids (DIN 43863-5: energy type or "E", three
+# letters for the manufacturer, ten digits). Either one is enough to pose as
+# the customer, so neither reaches an error message in full.
+_DEVICE_ID_RE = re.compile(r"\b([0-9A-Za-z][A-Za-z]{3})\d{10}\b")
+
+
+def _mask_device_ids(text: str) -> str:
+    """``text`` with meter numbers and gateway ids cut to 4 characters."""
+    return _DEVICE_ID_RE.sub(lambda match: match.group(1) + "*" * 10, text)
+
+
+def _says_no_meter_data(soup: BeautifulSoup) -> bool:
+    """Does the page say that the queried range holds no meter values?"""
+    return bool(_NO_METER_DATA_RE.search(html.unescape(soup.get_text(" "))))
+
+
+def _page_message(soup: BeautifulSoup, limit: int = 200) -> str:
+    """What a gateway page says, without its menu and forms, for the log.
+
+    Menu and query form are the same on every page and hold the meter number
+    in the meter dropdown; without them, the headline and the gateway's own
+    message remain. Changes ``soup``.
+    """
+    content = soup.find("div", class_="content") or soup.body or soup
+    for tag in content.find_all(["form", "script", "style"]):
+        tag.decompose()
+    text = " ".join(html.unescape(content.get_text(" ")).split())
+    text = _mask_device_ids(text)
+    return text if len(text) <= limit else text[:limit] + " …"
+
+
 @dataclass
 class _LogExportState:
     chunks: list[LogChunk] = field(default_factory=list)
@@ -817,18 +856,26 @@ class SmgwClient:
 
         table = soup.find("table", id="metervalue")
         if not table:
-            # The values table is missing entirely: this is broken/unexpected
-            # HTML, not an empty day. Signal a real parse error so the caller
-            # keeps it distinct from "no data for the target day".
+            if _says_no_meter_data(soup):
+                # A range without values: the gateway sends no table at all,
+                # only "Keine Zählerdaten vorhanden" (measured 2026-11-29).
+                # The empty list lets _fetch_daily_data_locked raise
+                # SmgwNoDataError, the same as an empty table below.
+                _LOGGER.debug("The gateway has no meter values for this range")
+                return readings
+            # Any other page without the table is unexpected. Its own words
+            # go into the error, so that a report shows what the gateway said.
             raise SmgwParseError(
-                "Meter values table not found in SMGW response"
+                "Meter values table not found in SMGW response: "
+                f"{_page_message(soup)!r}"
             )
 
         rows = table.find_all(
             "tr", id=lambda x: x and x.startswith("table_metervalues_line")
         )
         if not rows:
-            # Table present but empty: a genuine "no readings for this day".
+            # Table present but empty: no readings for this day either (for an
+            # empty range, firmware 00931-34864 sends no table at all, above).
             # An empty list lets _fetch_daily_data_locked raise SmgwNoDataError.
             _LOGGER.warning("No meter value rows found in table")
             return readings

@@ -104,6 +104,35 @@ def test_missing_table_raises_parse_error():
         _client()._parse_meter_values_table("<html><body>x</body></html>")
 
 
+def test_no_meter_data_page_returns_empty(fixture_text):
+    # For a range without values the gateway sends no table, only "Keine
+    # Zählerdaten vorhanden" (measured 2026-11-29). That is "no data for the
+    # day", not broken HTML: the empty list lets the fetch raise
+    # SmgwNoDataError instead of a parse error.
+    html = fixture_text("showmetervalues_no_data.html")
+    assert _client()._parse_meter_values_table(html) == []
+
+
+def test_missing_table_error_quotes_the_gateway_and_masks_ids():
+    # Any other page without the table stays a parse error, but names what the
+    # gateway said - without the menu, the forms and full device ids.
+    html = (
+        '<html><body><div class="content">'
+        '<form><select name="mid"><option>01005e318002.1lgz0000000001.sm'
+        "</option></select></form>"
+        "<h3>Fehler</h3>Zähler 1lgz0000000002 am Gateway EPPC0000000001 gesperrt"
+        "</div></body></html>"
+    )
+    with pytest.raises(SmgwParseError) as err:
+        _client()._parse_meter_values_table(html)
+    message = str(err.value)
+    assert (
+        "'Fehler Zähler 1lgz********** am Gateway EPPC********** gesperrt'"
+        in message
+    )
+    assert "01005e318002" not in message  # the dropdown went with its form
+
+
 def test_table_without_rows_returns_empty():
     # Table present but empty = a genuine "no readings for this day"; the empty
     # list lets the fetch raise SmgwNoDataError (-> self-healing repair issue).
