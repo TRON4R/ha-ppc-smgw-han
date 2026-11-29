@@ -203,7 +203,7 @@ Die Integration meldet Probleme beim nächtlichen Abruf, statt still alte Werte 
 |---|---|---|
 | **SMGW-Abruf fehlgeschlagen – wird wiederholt** | Der Abruf ist gescheitert. Die Integration versucht es automatisch erneut (nach 15, 30 und 60 Minuten, danach alle 2 Stunden). | Nichts. Der Hinweis verschwindet von selbst, sobald ein Abruf gelingt. |
 | **SMGW-Abruf für einen Tag aufgegeben** | Alle Versuche sind gescheitert, bevor der nächste reguläre Abruf fällig war. Dieser Tag fehlt dauerhaft in den Sensoren. | Verbindung prüfen. Die Werte des Tages lassen sich meist noch über den Export abrufen. |
-| **SMGW liefert keine aktuellen Daten** | Anmeldung und Verbindung funktionieren, aber das Gateway hat für den Tag keine vollständigen Werte – z. B. nach einem Zähler- oder Kontoumbau oder einem Ausfall beim MSB. | Mit einem Export prüfen, ob für den Tag überhaupt Werte existieren. Fehlen sie dort auch, liegt es am Gateway bzw. am MSB. |
+| **SMGW-Abruf ergab keine Tageswerte für den …** | Anmeldung und Verbindung funktionieren, aber das Gateway hat für den Tag keine oder nicht alle nötigen Zählerstände – z. B. nach einem Zähler- oder Kontoumbau oder einem Ausfall beim MSB. Hat der Abruf noch nie geklappt, zeichnet das Gateway für den Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. | Im Gateway unter „Zähler" → „Zählerstand" oder mit einem Export prüfen, ob für den Tag überhaupt Werte existieren. Fehlen sie dort auch, liegt es am Gateway bzw. am MSB. |
 
 Zusätzlich gibt es die Benachrichtigung **„SMGW-Tagesdaten fehlen"**, wenn mehr als zwei Tage in Folge fehlen. Sie bleibt absichtlich stehen, bis du sie wegklickst, damit eine Lücke nicht unbemerkt bleibt.
 

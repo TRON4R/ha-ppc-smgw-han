@@ -443,8 +443,8 @@
   },
   "issues": {
     "no_recent_data": {
-      "title": "SMGW liefert keine aktuellen Daten",
-      "description": "Das Smart Meter Gateway hat für den {date} keine (vollständigen) Tageswerte geliefert (zuletzt erfolgreich: {last_date}). Anmeldung und Verbindung funktionieren — es kommen nur keine neuen Tagesdaten vom Gateway (z. B. nach einem Zähler- oder Kontoumbau). Bestehende Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet automatisch, sobald wieder ein Tag erfolgreich abgerufen wurde."
+      "title": "SMGW-Abruf ergab keine Tageswerte für den {date}",
+      "description": "Für den {date} konnte die Integration keine Tageswerte berechnen: Das Smart Meter Gateway hat für diesen Tag keine oder nicht alle nötigen Zählerstände geliefert. Anmeldung und Verbindung funktionieren. Zuletzt erfolgreich: {last_date}.\n\nHat der Abruf noch nie geklappt, zeichnet das Gateway für diesen Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. Prüfen lässt sich das im Gateway unter „Zähler\" → „Zählerstand\" für diesen Tag. Hat er bisher geklappt, ist oft ein Zählertausch oder eine Umstellung beim Messstellenbetreiber die Ursache.\n\nVorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald wieder ein Tag abgerufen werden konnte."
     },
     "fetch_retrying": {
       "title": "SMGW-Abruf fehlgeschlagen - wird wiederholt",

@@ -203,7 +203,7 @@ The integration reports problems with the nightly fetch instead of silently keep
 |---|---|---|
 | **SMGW fetch failed - retrying** | The fetch failed. The integration retries automatically (after 15, 30 and 60 minutes, then every 2 hours). | Nothing. The notice disappears by itself as soon as a fetch succeeds. |
 | **SMGW fetch gave up for one day** | All attempts failed before the next regular fetch was due. This day is permanently missing from the sensors. | Check the connection. The day's values can usually still be retrieved via the export. |
-| **SMGW is not delivering current data** | Login and connection work, but the gateway has no complete values for the day – e.g. after a meter or account change or an outage at the metering point operator. | Use an export to check whether values exist for that day at all. If they are missing there too, the cause lies with the gateway or the operator. |
+| **SMGW fetch returned no daily values for …** | Login and connection work, but the gateway has none or not all of the meter readings needed for the day – e.g. after a meter or account change or an outage at the metering point operator. If the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. | Check in the gateway under "Zähler" → "Zählerstand", or with an export, whether values exist for that day at all. If they are missing there too, the cause lies with the gateway or the operator. |
 
 In addition, the notification **"SMGW daily data is missing"** appears when more than two days in a row are missing. It deliberately stays until you dismiss it, so a gap doesn't go unnoticed.
 

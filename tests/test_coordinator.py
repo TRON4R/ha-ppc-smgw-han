@@ -202,8 +202,22 @@ async def test_no_data_creates_repair_issue_and_keeps_data(hass: HomeAssistant):
     await coord._async_do_daily_fetch()  # must NOT raise
 
     reg = ir.async_get(hass)
-    assert reg.async_get_issue(DOMAIN, coord._no_data_issue_id) is not None
+    issue = reg.async_get_issue(DOMAIN, coord._no_data_issue_id)
+    assert issue is not None
+    assert issue.translation_placeholders["last_date"] == "2000-01-01"
     assert coord.data == old  # sensor values untouched
+
+
+async def test_no_data_on_the_first_fetch_names_no_last_day(hass: HomeAssistant):
+    # A setup whose very first fetch finds no values has no last successful
+    # day: the notice says so instead of showing a bare dash.
+    hass.config.language = "de"
+    coord = _fetch_coordinator(hass, _FetchStub(exc=SmgwNoDataError("empty")))
+
+    await coord._async_do_daily_fetch()
+
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, coord._no_data_issue_id)
+    assert issue.translation_placeholders["last_date"] == "noch kein Tag"
 
 
 async def test_successful_fetch_clears_repair_issue(hass: HomeAssistant):

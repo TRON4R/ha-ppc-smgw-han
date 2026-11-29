@@ -443,8 +443,8 @@
   },
   "issues": {
     "no_recent_data": {
-      "title": "SMGW is not delivering current data",
-      "description": "The Smart Meter Gateway returned no (complete) daily values for {date} (last successful: {last_date}). Login and connection work fine — the gateway simply isn't providing new daily data (e.g. after a meter or account change). Existing sensor values are kept. This notice disappears automatically as soon as a day is fetched successfully again."
+      "title": "SMGW fetch returned no daily values for {date}",
+      "description": "The integration could not compute daily values for {date}: the Smart Meter Gateway returned none or not all of the meter readings needed for that day. Login and connection work. Last successful: {last_date}.\n\nIf the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. You can check this in the gateway under \"Zähler\" → \"Zählerstand\" for that day. If it worked before, a meter swap or a change by the metering point operator is often the cause.\n\nExisting sensor values are kept. This notice disappears automatically as soon as a day can be fetched again."
     },
     "fetch_retrying": {
       "title": "SMGW fetch failed - retrying",
