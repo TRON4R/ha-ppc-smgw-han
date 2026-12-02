@@ -439,6 +439,54 @@
     },
     "log_download_failed": {
       "message": "The SMGW log could not be downloaded. Check the SMGW connection and the Home Assistant log."
+    },
+    "setup_fetch_failed": {
+      "message": "First fetch from the SMGW failed. {reason}"
+    },
+    "step_login": {
+      "message": "during login"
+    },
+    "step_meter_page": {
+      "message": "while opening the page “Zähler” (meters)"
+    },
+    "step_query_form": {
+      "message": "while opening the query form “Zählerstand” (meter reading)"
+    },
+    "step_meter_values": {
+      "message": "while fetching the meter readings"
+    },
+    "reason_unreachable": {
+      "message": "Cannot connect to the SMGW. Please check the cable connection and whether the IP {host} can be reached from the Home Assistant server."
+    },
+    "reason_no_answer": {
+      "message": "The SMGW did not answer {step} within {seconds} seconds (timeout)."
+    },
+    "reason_connection_dropped": {
+      "message": "The SMGW was reachable but closed the connection {step} without a complete answer."
+    },
+    "reason_http_error": {
+      "message": "The SMGW answered {step} with HTTP error code {status} ({status_text})."
+    },
+    "reason_request_failed": {
+      "message": "The request to the SMGW failed {step} because of a technical error (e.g. an invalid address or an unreadable answer). The technical details name the exact cause."
+    },
+    "reason_no_session_key": {
+      "message": "After login, the SMGW did not send the expected start page: the session key is missing, and no further query is possible without it. Text of the page: “{page}”"
+    },
+    "reason_no_meter_select": {
+      "message": "The SMGW sent no meter selection when the page “Zähler” (meters) was opened. Text of the page: “{page}”"
+    },
+    "reason_no_meter": {
+      "message": "The SMGW shows no meter for this login. Please check in a browser on the page “Zähler” (meters) whether a meter can be selected there."
+    },
+    "reason_no_query_id": {
+      "message": "When the query form “Zählerstand” (meter reading) was opened, the SMGW sent an unexpected page: the meter's identifier for the query is missing. Text of the page: “{page}”"
+    },
+    "reason_no_values_table": {
+      "message": "In answer to the meter reading query, the SMGW sent neither a table nor “Keine Zählerdaten vorhanden” (no meter data available). Text of the page: “{page}”"
+    },
+    "reason_not_logged_in": {
+      "message": "Internal error of the integration: a request was about to be sent without a prior login. Please report this as a bug on GitHub."
     }
   },
   "issues": {
@@ -448,11 +496,19 @@
     },
     "fetch_retrying": {
       "title": "SMGW fetch failed - retrying",
-      "description": "The daily fetch for {date} failed: {error}\n\nThe integration keeps trying automatically; attempt {attempt} runs in {minutes} minutes. Existing sensor values are kept. This notice disappears by itself as soon as a fetch succeeds - if the fault was brief, there is nothing for you to do."
+      "description": "The daily fetch for {date} failed. **{reason}**\n\nTechnical details: `{detail}`\n\nThe integration keeps trying automatically; attempt {attempt} runs in {minutes} minutes. Existing sensor values are kept. This notice disappears by itself as soon as a fetch succeeds - if the fault was brief, there is nothing for you to do."
     },
     "fetch_failed": {
       "title": "SMGW fetch gave up for one day",
-      "description": "The daily fetch for {date} failed {attempts} times and has been given up, because the next scheduled fetch is due. Last error: {error}\n\nThat day stays missing from the sensors - Home Assistant cannot add statistics retroactively. The readings themselves may still be stored in the gateway (15-24 months), in which case the export service can retrieve them. This notice disappears by itself once a fetch succeeds again."
+      "description": "The daily fetch for {date} failed {attempts} times and has been given up, because the next scheduled fetch is due. Last error: **{reason}**\n\nTechnical details: `{detail}`\n\nThat day stays missing from the sensors - Home Assistant cannot add statistics retroactively. The readings themselves may still be stored in the gateway (15-24 months), in which case the export service can retrieve them. This notice disappears by itself once a fetch succeeds again."
+    },
+    "meter_missing": {
+      "title": "Meter {configured} not found in the SMGW",
+      "description": "The configured meter {configured} is no longer in the SMGW's meter list. The list now shows: {available}.\n\nWas the meter replaced? Then open the integration's “Configure” → “Change settings” and submit it unchanged: the integration takes over {available} as the new meter. The history of the sensors in Home Assistant is kept.\n\nUntil then the integration cannot fetch daily values; existing sensor values are kept. This notice disappears by itself as soon as the new meter has been taken over or the previous one is back in the list."
+    },
+    "meter_missing_several": {
+      "title": "Meter {configured} not found in the SMGW",
+      "description": "The configured meter {configured} is no longer in the SMGW's meter list. The list now shows: {available}.\n\nWas the meter replaced? Because the SMGW shows several meters, the integration cannot tell which one is the new one. Then delete this entry, add the integration again and select the new meter. The history of the sensors in Home Assistant is kept in this case too.\n\nUntil then the integration cannot fetch daily values; existing sensor values are kept. This notice disappears by itself as soon as the previous meter is back in the list."
     },
     "data_gap": {
       "title": "SMGW daily data is missing",

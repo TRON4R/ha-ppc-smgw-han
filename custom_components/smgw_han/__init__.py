@@ -34,6 +34,7 @@ from .coordinator import (
     SmgwCoordinator,
     data_gap_notification_id,
     fetch_issue_id,
+    meter_issue_id,
     no_data_issue_id,
 )
 from .downloads import async_register_export_view, async_remove_legacy_www_exports
@@ -202,6 +203,7 @@ async def async_remove_entry(
     """
     ir.async_delete_issue(hass, DOMAIN, no_data_issue_id(entry.entry_id))
     ir.async_delete_issue(hass, DOMAIN, fetch_issue_id(entry.entry_id))
+    ir.async_delete_issue(hass, DOMAIN, meter_issue_id(entry.entry_id))
     # The data-gap notification never clears itself on recovery, so
     # removing the entry is the one moment it has to be taken down.
     persistent_notification.async_dismiss(

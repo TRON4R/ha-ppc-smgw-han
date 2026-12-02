@@ -414,11 +414,16 @@ async def test_no_cache_and_connection_error_raises_not_ready(
     stub = _FetchStub(exc=SmgwConnectionError("down"))
     coord = _coordinator_with_store(hass, hass_storage, stub, OLD_ZONES, None)
 
-    with pytest.raises(ConfigEntryNotReady):
+    with pytest.raises(ConfigEntryNotReady) as err:
         await coord.async_setup()
     # Aborted setup must not leave a daily time listener behind (HA retries
     # would otherwise pile up orphaned listeners on discarded coordinators).
     assert coord._unsub_time_listener is None
+    # The card shows the translated reason, the log the English message.
+    assert err.value.translation_domain == DOMAIN
+    assert err.value.translation_key == "setup_fetch_failed"
+    assert err.value.translation_placeholders == {"reason": "down"}
+    assert str(err.value).startswith("Initial SMGW fetch failed: ")
 
 
 async def test_no_cache_and_no_data_loads_with_repair_issue(

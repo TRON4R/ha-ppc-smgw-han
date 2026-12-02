@@ -439,6 +439,54 @@
     },
     "log_download_failed": {
       "message": "Die SMGW-Logdaten konnten nicht heruntergeladen werden. Bitte SMGW-Verbindung und das Home-Assistant-Protokoll prüfen."
+    },
+    "setup_fetch_failed": {
+      "message": "Erster Abruf vom SMGW fehlgeschlagen. {reason}"
+    },
+    "step_login": {
+      "message": "bei der Anmeldung"
+    },
+    "step_meter_page": {
+      "message": "beim Öffnen der Seite „Zähler“"
+    },
+    "step_query_form": {
+      "message": "beim Öffnen des Abfrageformulars „Zählerstand“"
+    },
+    "step_meter_values": {
+      "message": "beim Abruf der Zählerstände"
+    },
+    "reason_unreachable": {
+      "message": "Keine Verbindung zum SMGW möglich. Bitte die Kabelverbindung und die Erreichbarkeit der IP {host} vom Home-Assistant-Server aus überprüfen."
+    },
+    "reason_no_answer": {
+      "message": "Das SMGW hat {step} nicht innerhalb von {seconds} Sekunden geantwortet (Timeout)."
+    },
+    "reason_connection_dropped": {
+      "message": "Das SMGW war erreichbar, hat die Verbindung {step} aber getrennt, ohne vollständig zu antworten."
+    },
+    "reason_http_error": {
+      "message": "Das SMGW hat {step} mit dem HTTP-Fehlercode {status} ({status_text}) geantwortet."
+    },
+    "reason_request_failed": {
+      "message": "Die Anfrage an das SMGW ist {step} an einem technischen Fehler gescheitert (z. B. ungültige Adresse oder unlesbare Antwort). Die technischen Details nennen die genaue Ursache."
+    },
+    "reason_no_session_key": {
+      "message": "Das SMGW hat nach der Anmeldung nicht die erwartete Startseite geschickt: Der Sitzungsschlüssel fehlt, ohne den keine weitere Abfrage möglich ist. Text der Seite: „{page}“"
+    },
+    "reason_no_meter_select": {
+      "message": "Das SMGW hat beim Öffnen der Seite „Zähler“ keine Zählerauswahl geschickt. Text der Seite: „{page}“"
+    },
+    "reason_no_meter": {
+      "message": "Das SMGW zeigt für diesen Zugang keinen Zähler an. Bitte im Browser auf der Seite „Zähler“ prüfen, ob dort ein Zähler auswählbar ist."
+    },
+    "reason_no_query_id": {
+      "message": "Das SMGW hat beim Öffnen des Abfrageformulars „Zählerstand“ eine unerwartete Seite geschickt: Die Kennung des Zählers für die Abfrage fehlt. Text der Seite: „{page}“"
+    },
+    "reason_no_values_table": {
+      "message": "Das SMGW hat auf die Abfrage der Zählerstände weder eine Tabelle noch „Keine Zählerdaten vorhanden“ geschickt. Text der Seite: „{page}“"
+    },
+    "reason_not_logged_in": {
+      "message": "Interner Fehler der Integration: Eine Anfrage sollte ohne vorherige Anmeldung gesendet werden. Bitte als Fehler auf GitHub melden."
     }
   },
   "issues": {
@@ -448,11 +496,19 @@
     },
     "fetch_retrying": {
       "title": "SMGW-Abruf fehlgeschlagen - wird wiederholt",
-      "description": "Der Tagesabruf für {date} ist fehlgeschlagen: {error}\n\nDie Integration versucht es automatisch weiter; Versuch {attempt} läuft in {minutes} Minuten. Vorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald ein Abruf gelingt - war die Störung nur kurz, musst du nichts tun."
+      "description": "Der Tagesabruf für {date} ist fehlgeschlagen. **{reason}**\n\nTechnische Details: `{detail}`\n\nDie Integration versucht es automatisch weiter; Versuch {attempt} läuft in {minutes} Minuten. Vorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald ein Abruf gelingt - war die Störung nur kurz, musst du nichts tun."
     },
     "fetch_failed": {
       "title": "SMGW-Abruf für einen Tag aufgegeben",
-      "description": "Der Tagesabruf für {date} ist {attempts}-mal fehlgeschlagen und wurde aufgegeben, weil der nächste reguläre Abruf ansteht. Letzter Fehler: {error}\n\nDieser Tag fehlt damit dauerhaft in den Sensoren - Home Assistant kann Statistikwerte nicht nachträglich einfügen. Die Messwerte selbst liegen möglicherweise noch im Gateway (15-24 Monate) und ließen sich in diesem Fall über den Datenexport abrufen. Dieser Hinweis verschwindet von selbst, sobald wieder ein Abruf gelingt."
+      "description": "Der Tagesabruf für {date} ist {attempts}-mal fehlgeschlagen und wurde aufgegeben, weil der nächste reguläre Abruf ansteht. Letzter Fehler: **{reason}**\n\nTechnische Details: `{detail}`\n\nDieser Tag fehlt damit dauerhaft in den Sensoren - Home Assistant kann Statistikwerte nicht nachträglich einfügen. Die Messwerte selbst liegen möglicherweise noch im Gateway (15-24 Monate) und ließen sich in diesem Fall über den Datenexport abrufen. Dieser Hinweis verschwindet von selbst, sobald wieder ein Abruf gelingt."
+    },
+    "meter_missing": {
+      "title": "Zähler {configured} im SMGW nicht gefunden",
+      "description": "Der eingerichtete Zähler {configured} steht nicht mehr in der Zählerliste des SMGW. Dort steht jetzt: {available}.\n\nWurde der Zähler getauscht? Dann in den Einstellungen der Integration „Konfigurieren“ → „Einstellungen ändern“ öffnen und ohne Änderung absenden: Die Integration übernimmt dabei {available} als neuen Zähler. Die historischen Daten (der Verlauf) der Sensoren in Home Assistant bleiben erhalten.\n\nBis dahin kann die Integration keine Tageswerte abrufen; vorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald der neue Zähler übernommen ist oder der bisherige wieder in der Liste steht."
+    },
+    "meter_missing_several": {
+      "title": "Zähler {configured} im SMGW nicht gefunden",
+      "description": "Der eingerichtete Zähler {configured} steht nicht mehr in der Zählerliste des SMGW. Dort stehen jetzt: {available}.\n\nWurde der Zähler getauscht? Weil das SMGW mehrere Zähler anzeigt, kann die Integration den neuen nicht selbst zuordnen. Dann diesen Eintrag löschen, die Integration neu hinzufügen und dabei den neuen Zähler auswählen. Die historischen Daten (der Verlauf) der Sensoren in Home Assistant bleiben auch dabei erhalten.\n\nBis dahin kann die Integration keine Tageswerte abrufen; vorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald der bisherige Zähler wieder in der Liste steht."
     },
     "data_gap": {
       "title": "SMGW-Tagesdaten fehlen",
