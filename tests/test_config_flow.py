@@ -16,7 +16,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from ha_testing import MockConfigEntry
 
 from custom_components.smgw_han import async_migrate_entry
 from custom_components.smgw_han.coordinator import meter_issue_id

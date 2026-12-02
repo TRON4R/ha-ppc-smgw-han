@@ -6,9 +6,14 @@ testpaths = ["tests"]
 # Add the repo root so `import custom_components.smgw_han...` resolves when
 # pytest is invoked from anywhere in the tree.
 pythonpath = ["."]
-# Required by pytest-homeassistant-custom-component: run `async def` tests on a
-# managed event loop without a per-test marker.
+# Required by Home Assistant's test packages (see requirements_test.txt): run
+# `async def` tests on a managed event loop without a per-test marker.
 asyncio_mode = "auto"
+# Required by pytest-homeassistant (its README): Home Assistant has to install
+# its httpx alias before anything imports httpx. respx's pytest plugin does,
+# and whether pytest loads it first depends on the platform (it did on the
+# Linux runner, not on Windows). The tests do not use that plugin.
+addopts = "-p no:respx"
 
 [tool.ruff]
 line-length = 88

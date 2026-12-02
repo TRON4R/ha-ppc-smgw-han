@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from ha_testing import MockConfigEntry
 
 from custom_components.smgw_han.const import (
     CONF_INSTANCE_ID,

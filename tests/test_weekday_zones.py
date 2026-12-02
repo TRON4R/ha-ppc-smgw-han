@@ -8,7 +8,7 @@ import pytest
 from freezegun import freeze_time
 from homeassistant.core import HomeAssistant
 from openpyxl import load_workbook
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from ha_testing import MockConfigEntry
 
 from custom_components.smgw_han.aggregation import build_daily_summary
 from custom_components.smgw_han import day_rules, zone_schedule

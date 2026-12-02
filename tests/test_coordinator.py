@@ -19,7 +19,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import (
+from ha_testing import (
     MockConfigEntry,
     async_fire_time_changed,
 )
@@ -1276,8 +1276,13 @@ async def test_retries_do_not_clean_up_again(hass: HomeAssistant):
 
     with patch(CLEANUP, AsyncMock()) as cleanup:
         await coord._handle_daily_fetch(dt_util.now())
-        await coord._handle_retry(dt_util.now(), target_date=target)
-        await coord._handle_retry(dt_util.now(), target_date=target)
+        for _ in range(2):
+            # Stands in for the retry timer firing: a fired timer is gone, so
+            # the pending one is dropped before its callback runs by hand.
+            # Otherwise it would outlive the test (Home Assistant's own test
+            # package fails a test on such a lingering timer).
+            coord._cancel_retry()
+            await coord._handle_retry(dt_util.now(), target_date=target)
 
     assert stub.calls == 3
     assert cleanup.await_count == 1
