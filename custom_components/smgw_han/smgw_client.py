@@ -59,9 +59,65 @@ CMS_EXPORT_TIMEOUT = httpx.Timeout(30.0, read=CMS_EXPORT_READ_TIMEOUT_S)
 
 _LOG_COUNT_RE = re.compile(r"liefert\s+(\d+)\s+Datens", re.IGNORECASE)
 
+# Where in the conversation with the gateway a request failed. The user-facing
+# reasons below name the step; its words are the "step_<value>" entry of the
+# "exceptions" block in the translations.
+STEP_LOGIN = "login"
+STEP_METER_PAGE = "meter_page"
+STEP_QUERY_FORM = "query_form"
+STEP_METER_VALUES = "meter_values"
+
+_STEP_BY_ACTION = {
+    "meterform": STEP_METER_PAGE,
+    "showMeterValuesForm": STEP_QUERY_FORM,
+    "showMeterValues": STEP_METER_VALUES,
+}
+
+# User-facing reasons a request to the gateway failed: keys of the
+# "exceptions" block in the translations. The coordinator puts them into the
+# fetch notices and onto the integration card, the technical English message
+# goes along as the detail.
+REASON_UNREACHABLE = "reason_unreachable"  # no connection at all
+REASON_NO_ANSWER = "reason_no_answer"  # connected, but silent too long
+REASON_CONNECTION_DROPPED = "reason_connection_dropped"
+REASON_HTTP_ERROR = "reason_http_error"
+REASON_REQUEST_FAILED = "reason_request_failed"  # any other transport error
+REASON_NO_SESSION_KEY = "reason_no_session_key"
+REASON_NO_METER_SELECT = "reason_no_meter_select"
+REASON_NO_METER = "reason_no_meter"
+REASON_NO_QUERY_ID = "reason_no_query_id"
+REASON_NO_VALUES_TABLE = "reason_no_values_table"
+REASON_NOT_LOGGED_IN = "reason_not_logged_in"
+
+# How much of a gateway page a reason quotes. The longest message page seen on
+# a real gateway, the self-test notice, has 208 characters; data pages are
+# far longer and get cut. The full text goes to the debug log.
+PAGE_QUOTE_LIMIT = 300
+
 
 class SmgwClientError(Exception):
-    """Base exception for SMGW client errors."""
+    """Base exception for SMGW client errors.
+
+    The message is technical English, for the log. ``reason`` names the
+    user-facing explanation (see the ``REASON_*`` keys) and ``placeholders``
+    fill it; a ``step`` placeholder holds one of the ``STEP_*`` values.
+    ``detail`` is the technical text shown below the explanation: the message,
+    or a shorter one when the explanation already quotes the gateway page.
+    Errors without a reason are explained by their message alone.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        reason: str | None = None,
+        detail: str | None = None,
+        **placeholders: str,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail or message
+        self.placeholders = placeholders
 
 
 class SmgwAuthError(SmgwClientError):
@@ -101,6 +157,22 @@ class SmgwNoDataError(SmgwClientError):
 
 class SmgwParseError(SmgwClientError):
     """HTML parsing error."""
+
+
+class SmgwMeterMissingError(SmgwParseError):
+    """The configured meter is not in the gateway's meter dropdown.
+
+    Typically a replaced meter. Both sides go along in full, so the notice
+    can name the old meter and the one now offered.
+    """
+
+    def __init__(self, configured: str, available: list[str]) -> None:
+        super().__init__(
+            f"Configured meter '{configured}' not found in SMGW dropdown "
+            f"(available: {', '.join(available)})"
+        )
+        self.configured = configured
+        self.available = available
 
 
 class SmgwLogLimitError(SmgwClientError):
@@ -196,19 +268,114 @@ def _says_no_meter_data(soup: BeautifulSoup) -> bool:
     return bool(_NO_METER_DATA_RE.search(html.unescape(soup.get_text(" "))))
 
 
-def _page_message(soup: BeautifulSoup, limit: int = 200) -> str:
-    """What a gateway page says, without its menu and forms, for the log.
+def _page_message(soup: BeautifulSoup, limit: int = PAGE_QUOTE_LIMIT) -> str:
+    """What a gateway page says, without its menu and forms, for a reason.
 
     Menu and query form are the same on every page and hold the meter number
     in the meter dropdown; without them, the headline and the gateway's own
-    message remain. Changes ``soup``.
+    message remain. A longer text is cut for the notice and logged in full at
+    debug level. Changes ``soup``.
     """
     content = soup.find("div", class_="content") or soup.body or soup
     for tag in content.find_all(["form", "script", "style"]):
         tag.decompose()
     text = " ".join(html.unescape(content.get_text(" ")).split())
     text = _mask_device_ids(text)
-    return text if len(text) <= limit else text[:limit] + " …"
+    if not text:
+        return "—"
+    if len(text) <= limit:
+        return text
+    _LOGGER.debug("Full text of the unexpected gateway page: %s", text)
+    return text[:limit] + " …"
+
+
+def _page_quote(page: str) -> str:
+    """:func:`_page_message` for a page given as HTML text."""
+    return _page_message(BeautifulSoup(page, "html.parser"))
+
+
+def _timeout_seconds(err: httpx.TimeoutException) -> str:
+    """The limit a timed-out request ran into, in whole seconds."""
+    which = {
+        httpx.ConnectTimeout: "connect",
+        httpx.ReadTimeout: "read",
+        httpx.WriteTimeout: "write",
+        httpx.PoolTimeout: "pool",
+    }.get(type(err), "read")
+    try:
+        seconds = err.request.extensions["timeout"][which]
+    except (RuntimeError, KeyError, TypeError):
+        seconds = None
+    return f"{seconds:g}" if isinstance(seconds, (int, float)) else "30"
+
+
+def _transport_error(
+    err: httpx.RequestError, step: str, base_url: str
+) -> SmgwConnectionError:
+    """Sort a failed request by what it says about the gateway.
+
+    No connection at all (cable, address, routing) has to be told apart from
+    a gateway that was reached and then failed: the first is a matter of the
+    network, the second one of the gateway. httpx reports a failed TLS
+    handshake as ConnectError too, so it counts as no connection.
+    """
+    where = f"(step: {step})"
+    if isinstance(err, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return SmgwConnectionError(
+            f"No connection to the SMGW at {base_url} {where}: {err!r}",
+            reason=REASON_UNREACHABLE,
+            host=SmgwClient.parse_host_from_url(base_url),
+        )
+    if isinstance(err, httpx.TimeoutException):
+        seconds = _timeout_seconds(err)
+        return SmgwConnectionError(
+            f"No answer from the SMGW within {seconds} s {where}: {err!r}",
+            reason=REASON_NO_ANSWER,
+            step=step,
+            seconds=seconds,
+        )
+    if isinstance(
+        err,
+        (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
+         httpx.CloseError),
+    ):
+        return SmgwConnectionError(
+            f"The SMGW closed the connection without a complete answer "
+            f"{where}: {err!r}",
+            reason=REASON_CONNECTION_DROPPED,
+            step=step,
+        )
+    return SmgwConnectionError(
+        f"Request to the SMGW failed {where}: {err!r}",
+        reason=REASON_REQUEST_FAILED,
+        step=step,
+    )
+
+
+def _http_error(status: int, step: str) -> SmgwConnectionError:
+    """An error status from the gateway, always with its code."""
+    phrase = httpx.codes.get_reason_phrase(status)
+    return SmgwConnectionError(
+        f"HTTP error {status} ({phrase or 'no standard name'}) "
+        f"(step: {step})",
+        reason=REASON_HTTP_ERROR,
+        step=step,
+        status=str(status),
+        status_text=phrase or "—",
+    )
+
+
+def _step_of(data: dict) -> str:
+    """The step a POST belongs to; actions without own words keep their name."""
+    action = str(data.get("action"))
+    return _STEP_BY_ACTION.get(action, action)
+
+
+def _not_logged_in() -> SmgwClientError:
+    """A request about to go out without a session: a bug in this code."""
+    return SmgwClientError(
+        "Not logged in - no CSRF token available", reason=REASON_NOT_LOGGED_IN
+    )
 
 
 @dataclass
@@ -483,26 +650,22 @@ class SmgwClient:
                 raise SmgwAuthError(
                     f"Authentication failed: {err.response.status_code}"
                 ) from err
-            raise SmgwConnectionError(
-                f"HTTP error during login: {err.response.status_code}"
-            ) from err
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as err:
-            raise SmgwConnectionError(
-                f"Cannot connect to SMGW at {self._base_url}: {err}"
-            ) from err
-        except httpx.TimeoutException as err:
-            raise SmgwConnectionError(
-                f"Timeout connecting to SMGW: {err}"
-            ) from err
+            raise _http_error(err.response.status_code, STEP_LOGIN) from err
         except httpx.RequestError as err:
-            # Catch-all for any other httpx request errors
-            raise SmgwConnectionError(
-                f"Request error during login: {err}"
-            ) from err
+            raise _transport_error(err, STEP_LOGIN, self._base_url) from err
 
         self._token = self._parse_token(response.text)
         if not self._token:
-            raise SmgwParseError("Could not extract CSRF token from login page")
+            # Every page of the gateway carries the session key (tkn), even
+            # the self-test notice; a page without one is not the start page.
+            detail = "Could not extract the CSRF token (tkn) from the login page"
+            page = _page_quote(response.text)
+            raise SmgwParseError(
+                f"{detail}: {page!r}",
+                reason=REASON_NO_SESSION_KEY,
+                detail=detail,
+                page=page,
+            )
 
         firmware = self._parse_firmware(response.text)
         if firmware != "unknown":
@@ -531,10 +694,11 @@ class SmgwClient:
         All httpx exceptions are wrapped into SmgwClientError subtypes.
         """
         if not self._token:
-            raise SmgwClientError("Not logged in - no CSRF token available")
+            raise _not_logged_in()
 
         client = await self._get_client()
         post_data = {"tkn": self._token, **data}
+        step = _step_of(data)
 
         try:
             response = await client.post(
@@ -544,21 +708,9 @@ class SmgwClient:
             )
             response.raise_for_status()
         except httpx.HTTPStatusError as err:
-            raise SmgwConnectionError(
-                f"HTTP error: {err.response.status_code}"
-            ) from err
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as err:
-            raise SmgwConnectionError(
-                f"Connection lost during request: {err}"
-            ) from err
-        except httpx.TimeoutException as err:
-            raise SmgwConnectionError(
-                f"Timeout during request: {err}"
-            ) from err
+            raise _http_error(err.response.status_code, step) from err
         except httpx.RequestError as err:
-            raise SmgwConnectionError(
-                f"Request error: {err}"
-            ) from err
+            raise _transport_error(err, step, self._base_url) from err
 
         new_token = self._parse_token(response.text)
         if new_token:
@@ -615,8 +767,9 @@ class SmgwClient:
         assembled, but that is not proven.
         """
         if not self._token:
-            raise SmgwClientError("Not logged in - no CSRF token available")
+            raise _not_logged_in()
 
+        step = _step_of(data)
         client = await self._get_client()
         request = client.build_request(
             "POST",
@@ -638,22 +791,15 @@ class SmgwClient:
                 await response.aread()
             finally:
                 await response.aclose()
-        except (httpx.ConnectError, httpx.RemoteProtocolError) as err:
-            raise SmgwConnectionError(
-                f"Connection lost during request: {err}"
-            ) from err
         except httpx.ReadTimeout as err:
             raise SmgwTimeoutError(
-                f"No answer within {monotonic() - started:.0f} s: {err!r}"
-            ) from err
-        except httpx.TimeoutException as err:
-            raise SmgwConnectionError(
-                f"Timeout during request: {err}"
+                f"No answer within {monotonic() - started:.0f} s: {err!r}",
+                reason=REASON_NO_ANSWER,
+                step=step,
+                seconds=_timeout_seconds(err),
             ) from err
         except httpx.RequestError as err:
-            raise SmgwConnectionError(
-                f"Request error: {err}"
-            ) from err
+            raise _transport_error(err, step, self._base_url) from err
         _LOGGER.info(
             "SMGW %s: response headers after %.1f s, body of %d bytes in a "
             "further %.1f s (HTTP %s)",
@@ -755,7 +901,14 @@ class SmgwClient:
         if not select:
             select = soup.find("select", {"name": "mid"})
         if not select:
-            raise SmgwParseError("Could not find meter dropdown in meterform")
+            detail = "Could not find the meter dropdown on the meter page"
+            page = _page_message(soup)
+            raise SmgwParseError(
+                f"{detail}: {page!r}",
+                reason=REASON_NO_METER_SELECT,
+                detail=detail,
+                page=page,
+            )
 
         options: list[tuple[str, str]] = []
         for opt in select.find_all("option"):
@@ -772,7 +925,9 @@ class SmgwClient:
             options.append((mid, meter_id))
 
         if not options:
-            raise SmgwParseError("No meter found in meter dropdown")
+            raise SmgwParseError(
+                "No meter found in meter dropdown", reason=REASON_NO_METER
+            )
 
         if _LOGGER.isEnabledFor(logging.DEBUG):
             _LOGGER.debug(
@@ -812,11 +967,7 @@ class SmgwClient:
                 )
                 return mid, meter_id
 
-        available = ", ".join(m for _, m in options)
-        raise SmgwParseError(
-            f"Configured meter '{target_meter_id}' not found in SMGW dropdown "
-            f"(available: {available})"
-        )
+        raise SmgwMeterMissingError(target_meter_id, [m for _, m in options])
 
     async def _get_meter_values_mid(self, mid: str) -> str:
         """Get the session mid needed for showMeterValues requests.
@@ -835,8 +986,16 @@ class SmgwClient:
             mid_input = soup.find("input", {"name": "mid", "type": "hidden"})
 
         if not mid_input or not mid_input.get("value"):
+            # mid: the hidden field with the gateway's handle for the meter in
+            # this query (32 hex digits, new on every page), not the meter
+            # number.
+            detail = "Could not find the hidden field mid in showMeterValuesForm"
+            page = _page_message(soup)
             raise SmgwParseError(
-                "Could not find hidden mid in showMeterValuesForm"
+                f"{detail}: {page!r}",
+                reason=REASON_NO_QUERY_ID,
+                detail=detail,
+                page=page,
             )
 
         values_mid = mid_input["value"]
@@ -865,9 +1024,13 @@ class SmgwClient:
                 return readings
             # Any other page without the table is unexpected. Its own words
             # go into the error, so that a report shows what the gateway said.
+            detail = "Meter values table not found in SMGW response"
+            page = _page_message(soup)
             raise SmgwParseError(
-                "Meter values table not found in SMGW response: "
-                f"{_page_message(soup)!r}"
+                f"{detail}: {page!r}",
+                reason=REASON_NO_VALUES_TABLE,
+                detail=detail,
+                page=page,
             )
 
         rows = table.find_all(
@@ -979,10 +1142,7 @@ class SmgwClient:
 
             if target_meter_id is not None:
                 if target_meter_id not in available:
-                    raise SmgwParseError(
-                        f"Configured meter '{target_meter_id}' not found in "
-                        f"SMGW dropdown (available: {', '.join(available)})"
-                    )
+                    raise SmgwMeterMissingError(target_meter_id, available)
                 selected = target_meter_id
             else:
                 selected = available[0]

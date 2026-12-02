@@ -19,6 +19,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DateSelector,
@@ -75,6 +76,7 @@ from .const import (
     ZONE_TIME,
 )
 from . import day_rules, gateway_lock, zone_schedule
+from .coordinator import meter_issue_id
 from .downloads import valid_until_label
 from .log_export import LOG_PERIOD_PRESETS, log_period_range, run_log_export
 from .services import (
@@ -1868,6 +1870,14 @@ class SmgwOptionsFlow(OptionsFlow):
                     errors["base"] = "duplicate_login"
                 else:
                     for entry, data in updates:
+                        if data.get(CONF_METER_ID) != entry.data.get(
+                            CONF_METER_ID
+                        ):
+                            # The new meter is taken over, so the notice
+                            # about the vanished one is settled.
+                            ir.async_delete_issue(
+                                self.hass, DOMAIN, meter_issue_id(entry.entry_id)
+                            )
                         self.hass.config_entries.async_update_entry(
                             entry,
                             data=data,

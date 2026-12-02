@@ -41,9 +41,12 @@ from .const import (
     CONF_ZONE_SCHEDULE,
     DEFAULT_UPDATE_TIME,
     DOMAIN,
+    EXC_SETUP_FETCH_FAILED,
     HOLIDAYS_OFF,
     ISSUE_FETCH_FAILED,
     ISSUE_FETCH_RETRYING,
+    ISSUE_METER_MISSING,
+    ISSUE_METER_MISSING_SEVERAL,
     ISSUE_NO_RECENT_DATA,
     NOTIFY_DATA_GAP,
     RETRY_DELAYS_MINUTES,
@@ -70,6 +73,7 @@ from .smgw_client import (
     SmgwClient,
     SmgwClientError,
     SmgwLogLimitError,
+    SmgwMeterMissingError,
     SmgwNoDataError,
     SmgwServerError,
     SmgwTimeoutError,
@@ -106,9 +110,35 @@ def fetch_issue_id(entry_id: str) -> str:
     return f"{ISSUE_FETCH_FAILED}_{entry_id}"
 
 
+def meter_issue_id(entry_id: str) -> str:
+    """Repair issue id for "configured meter not in the gateway's list"."""
+    return f"{ISSUE_METER_MISSING}_{entry_id}"
+
+
 def data_gap_notification_id(entry_id: str) -> str:
     """Persistent-notification id for an entry's staleness warning."""
     return f"{DOMAIN}_{NOTIFY_DATA_GAP}_{entry_id}"
+
+
+class FetchFailed(UpdateFailed):
+    """A failed daily fetch, explained for the notices.
+
+    ``reason`` is the user-facing explanation in the reader's language,
+    ``detail`` the technical English text that goes below it. The message
+    itself stays English, for the log.
+    """
+
+    def __init__(self, message: str, *, reason: str, detail: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail
+
+
+def _reason_and_detail(err: Exception) -> tuple[str, str]:
+    """What a fetch notice says about ``err``: explanation and details."""
+    if isinstance(err, FetchFailed):
+        return err.reason, err.detail
+    return str(err), "—"
 
 
 # Used when the translation cache has no strings for this integration yet.
@@ -293,8 +323,14 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # next nightly fetch. (SmgwNoDataError does NOT land
                     # here — the gateway answered fine and a repair issue
                     # was raised; auth errors propagate to trigger reauth.)
+                    # The English message goes to the log, the card shows
+                    # the translated reason.
+                    reason, _detail = _reason_and_detail(err)
                     raise ConfigEntryNotReady(
-                        f"Initial SMGW fetch failed: {err}"
+                        f"Initial SMGW fetch failed: {err}",
+                        translation_domain=DOMAIN,
+                        translation_key=EXC_SETUP_FETCH_FAILED,
+                        translation_placeholders={"reason": reason},
                     ) from err
 
         # Register the daily time listener only after everything above
@@ -540,16 +576,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         from the same ``issues`` block the repairs use and formatted here.
         """
         prefix = f"component.{DOMAIN}.issues.{NOTIFY_DATA_GAP}."
-        try:
-            strings = await translation.async_get_translations(
-                self.hass, self.hass.config.language, "issues", {DOMAIN}
-            )
-        except Exception as err:
-            # A text lookup must never cost us the notification itself.
-            _LOGGER.debug(
-                "Translation lookup for the data gap failed: %s", err
-            )
-            strings = {}
+        strings = await self._async_strings("issues")
 
         title = strings.get(f"{prefix}title") or _DATA_GAP_FALLBACK_TITLE
         body = (
@@ -561,6 +588,42 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Placeholder mismatch in a translation - an unformatted
             # message still beats no message at all.
             return title, body
+
+    async def _async_strings(self, category: str) -> dict[str, str]:
+        """This integration's translations of one category, or none."""
+        try:
+            return await translation.async_get_translations(
+                self.hass, self.hass.config.language, category, {DOMAIN}
+            )
+        except Exception as err:
+            # A text lookup must never cost us the notice itself.
+            _LOGGER.debug("Translation lookup (%s) failed: %s", category, err)
+            return {}
+
+    async def _async_reason(self, err: SmgwClientError) -> str:
+        """Why a fetch failed, in the reader's language.
+
+        Repair placeholders are plain strings substituted as they are, so the
+        reason (which itself has placeholders, among them the step of the
+        conversation with the gateway) is formatted here. Without a reason,
+        or when the lookup fails, the English message stands in.
+        """
+        if not err.reason:
+            return str(err)
+        strings = await self._async_strings("exceptions")
+        prefix = f"component.{DOMAIN}.exceptions."
+        template = strings.get(f"{prefix}{err.reason}.message")
+        if not template:
+            return str(err)
+        placeholders = dict(err.placeholders)
+        if step := placeholders.get("step"):
+            placeholders["step"] = strings.get(
+                f"{prefix}step_{step}.message", step
+            )
+        try:
+            return template.format(**placeholders)
+        except (KeyError, IndexError, ValueError):
+            return str(err)
 
     def _fmt_date(self, value: date | str | None) -> str:
         """Render a date the way the reader's language writes it.
@@ -632,6 +695,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         delays = RETRY_DELAYS_MINUTES
         delay = delays[min(self._retry_attempt, len(delays) - 1)]
         now = dt_util.now()
+        reason, detail = _reason_and_detail(err)
 
         if now + timedelta(minutes=delay) >= self._next_scheduled_fetch(now):
             _LOGGER.error(
@@ -647,7 +711,8 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 {
                     "date": self._fmt_date(target_date),
                     "attempts": str(self._retry_attempt),
-                    "error": str(err),
+                    "reason": reason,
+                    "detail": detail,
                 },
             )
             self._retry_attempt = 0
@@ -671,7 +736,8 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "date": self._fmt_date(target_date),
                 "attempt": str(self._retry_attempt),
                 "minutes": str(delay),
-                "error": str(err),
+                "reason": reason,
+                "detail": detail,
             },
         )
         self._unsub_retry = async_call_later(
@@ -771,9 +837,9 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # self-healing HA repair issue plus a clearly distinct log line.
             last_date = self.data.get(SENSOR_DATE) if self.data else None
             _LOGGER.warning(
-                "SMGW lieferte keine Tagesdaten für %s "
-                "(zuletzt erfolgreich: %s): %s",
-                yesterday, last_date or "—", err,
+                "SMGW returned no daily values for %s "
+                "(last successful day: %s): %s",
+                yesterday, last_date or "none yet", err,
             )
             ir.async_create_issue(
                 self.hass,
@@ -788,12 +854,43 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 },
             )
             # The gateway answered, so a pending connection notice is
-            # stale now - even though this day could not be computed.
+            # stale now - even though this day could not be computed. The
+            # configured meter was found, too.
+            ir.async_delete_issue(self.hass, DOMAIN, self._fetch_issue_id)
+            ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id)
+            return False
+        except SmgwMeterMissingError as err:
+            # A replaced meter does not come back within hours, so no retry
+            # chain: its own notice names both meters and the way out, and
+            # the next scheduled fetch looks again.
+            _LOGGER.warning(
+                "Configured meter %s is not in the SMGW's meter list "
+                "(available: %s); no retries until the next scheduled fetch",
+                err.configured, ", ".join(err.available),
+            )
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._meter_issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=(
+                    ISSUE_METER_MISSING
+                    if len(err.available) == 1
+                    else ISSUE_METER_MISSING_SEVERAL
+                ),
+                translation_placeholders={
+                    "configured": err.configured,
+                    "available": ", ".join(err.available),
+                },
+            )
             ir.async_delete_issue(self.hass, DOMAIN, self._fetch_issue_id)
             return False
         except SmgwClientError as err:
-            raise UpdateFailed(
-                f"Failed to fetch SMGW data for {yesterday}: {err}"
+            raise FetchFailed(
+                f"Failed to fetch SMGW data for {yesterday}: {err}",
+                reason=await self._async_reason(err),
+                detail=err.detail,
             ) from err
         finally:
             self.async_note_gateway()
@@ -801,8 +898,10 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # A successful fetch clears any prior "no recent data" repair issue
         # (idempotent: a no-op when none exists).
         ir.async_delete_issue(self.hass, DOMAIN, self._no_data_issue_id)
-        # ... and the retrying / gave-up one, whichever state it is in.
+        # ... and the retrying / gave-up one, whichever state it is in ...
         ir.async_delete_issue(self.hass, DOMAIN, self._fetch_issue_id)
+        # ... and the one about a missing meter.
+        ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id)
 
         day_layout = self._layout_for(yesterday)
         data = self._daily_data_to_dict(
@@ -854,6 +953,11 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _fetch_issue_id(self) -> str:
         """Unique repair issue id for the "fetch failed" issue of this entry."""
         return fetch_issue_id(self.config_entry.entry_id)
+
+    @property
+    def _meter_issue_id(self) -> str:
+        """Unique repair issue id for the "meter not found" issue."""
+        return meter_issue_id(self.config_entry.entry_id)
 
     @property
     def _data_gap_notification_id(self) -> str:

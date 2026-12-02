@@ -187,6 +187,18 @@ ISSUE_NO_RECENT_DATA = "no_recent_data"
 ISSUE_FETCH_RETRYING = "fetch_retrying"
 ISSUE_FETCH_FAILED = "fetch_failed"
 
+# translation_keys for the repair raised when the configured meter is no
+# longer in the gateway's meter list (typically a replaced meter). No retry
+# chain: the meter does not come back within hours. The text depends on how
+# many meters the gateway now offers, because only a single one can be taken
+# over in the options; the issue_id is the same for both.
+ISSUE_METER_MISSING = "meter_missing"
+ISSUE_METER_MISSING_SEVERAL = "meter_missing_several"
+
+# translation_key ("exceptions" block) for the reason shown on the
+# integration card when the first fetch fails and setup is retried.
+EXC_SETUP_FETCH_FAILED = "setup_fetch_failed"
+
 # Persistent notification (sidebar bell) for the catch-all staleness check.
 # Deliberately NOT a repair issue: repairs clear themselves on the next
 # success, but the skipped days never come back — HA cannot insert

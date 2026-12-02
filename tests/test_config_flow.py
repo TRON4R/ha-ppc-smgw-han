@@ -15,9 +15,11 @@ from freezegun import freeze_time
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.smgw_han import async_migrate_entry
+from custom_components.smgw_han.coordinator import meter_issue_id
 from custom_components.smgw_han.config_flow import (
     SmgwOptionsFlow,
     ZoneDefinitionError,
@@ -373,6 +375,13 @@ async def test_meter_swap_keeps_identity(hass: HomeAssistant):
     entry = _entry("OLDMETER", instance_id=1)
     entry.add_to_hass(hass)
     original_entry_id = entry.entry_id
+    # The nightly fetch had flagged the vanished meter (since v3.9.5).
+    ir.async_create_issue(
+        hass, DOMAIN, meter_issue_id(entry.entry_id),
+        is_fixable=False, severity=ir.IssueSeverity.WARNING,
+        translation_key="meter_missing",
+        translation_placeholders={"configured": "OLDMETER", "available": "NEWMETER"},
+    )
 
     result = await _open_settings(hass, entry)
     with (
@@ -391,6 +400,11 @@ async def test_meter_swap_keeps_identity(hass: HomeAssistant):
     assert entry.data[CONF_INSTANCE_ID] == 1  # unchanged -> history preserved
     assert entry.unique_id == "NEWMETER:user"  # now re-synced to the new meter
     assert entry.entry_id == original_entry_id  # same device/entities
+    # Taking over the new meter settles the notice about the old one.
+    assert (
+        ir.async_get(hass).async_get_issue(DOMAIN, meter_issue_id(entry.entry_id))
+        is None
+    )
 
 
 async def test_meter_swap_refused_on_multimeter_setup(hass: HomeAssistant):

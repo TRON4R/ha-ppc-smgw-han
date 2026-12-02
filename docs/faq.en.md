@@ -201,9 +201,10 @@ The integration reports problems with the nightly fetch instead of silently keep
 
 | Notice | Meaning | What to do |
 |---|---|---|
-| **SMGW fetch failed - retrying** | The fetch failed. The integration retries automatically (after 15, 30 and 60 minutes, then every 2 hours). | Nothing. The notice disappears by itself as soon as a fetch succeeds. |
-| **SMGW fetch gave up for one day** | All attempts failed before the next regular fetch was due. This day is permanently missing from the sensors. | Check the connection. The day's values can usually still be retrieved via the export. |
+| **SMGW fetch failed - retrying** | The fetch failed. The notice names the reason and the step in which it happened (e.g. no connection, a timeout during login, the SMGW's HTTP error code), with the technical details below. The integration retries automatically (after 15, 30 and 60 minutes, then every 2 hours). | Nothing. The notice disappears by itself as soon as a fetch succeeds. |
+| **SMGW fetch gave up for one day** | All attempts failed before the next regular fetch was due. This day is permanently missing from the sensors. | Check the reason given. The day's values can usually still be retrieved via the export. |
 | **SMGW fetch returned no daily values for …** | Login and connection work, but the gateway has none or not all of the meter readings needed for the day – e.g. after a meter or account change or an outage at the metering point operator. If the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. | Check in the gateway under "Zähler" → "Zählerstand", or with an export, whether values exist for that day at all. If they are missing there too, the cause lies with the gateway or the operator. |
+| **Meter … not found in the SMGW** | The configured meter is no longer in the SMGW's meter list, usually after a meter replacement. The notice names the previous meter and the one now offered, with their full numbers. The integration does not try again before the next regular fetch. | If the SMGW shows a single meter: submit **Configure → Change settings** unchanged, and the integration takes over the new meter. If it shows several: delete the entry, add it again and select the new meter. The sensors' history is kept either way. |
 
 In addition, the notification **"SMGW daily data is missing"** appears when more than two days in a row are missing. It deliberately stays until you dismiss it, so a gap doesn't go unnoticed.
 
