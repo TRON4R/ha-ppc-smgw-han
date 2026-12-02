@@ -173,6 +173,63 @@ def test_feedin_only_during_the_day_does_not_abort_the_day():
     _assert_import_published(daily)
 
 
+BOTH_REGISTERS = frozenset({OBIS_IMPORT, OBIS_EXPORT})
+
+
+def test_known_feedin_register_without_any_reading_is_unknown(caplog):
+    # The meter has delivered feed-in before, today there is no 2.8.0 reading
+    # at all. Until 3.9.6 that read as "no PV system": feed-in 0 and the
+    # feed-in meter reading 0, which Home Assistant takes for a meter reset
+    # (405 -> 0 -> 415 kWh booked 415 kWh instead of 10).
+    with caplog.at_level(logging.WARNING):
+        daily = _client()._process_readings(
+            date(2026, 5, 15), _complete_import_day(), GO_ZONES, BOTH_REGISTERS
+        )
+
+    assert daily.daily_export_total is None
+    assert daily.export_midnight is None
+    assert daily.export_next_midnight is None
+    _assert_import_published(daily)
+    assert "delivered them before" in caplog.text
+
+
+def test_unknown_feedin_register_still_means_no_pv():
+    # Nothing known about 2.8.0 (a meter without PV, or the first fetch):
+    # feed-in 0 as before.
+    daily = _client()._process_readings(
+        date(2026, 5, 15), _complete_import_day(), GO_ZONES,
+        frozenset({OBIS_IMPORT}),
+    )
+    assert daily.daily_export_total == 0.0
+    assert daily.export_next_midnight == 0.0
+
+
+def test_known_import_register_without_any_reading_rejects_the_day():
+    # Mirror case: a two-way meter without a single 1.8.0 reading today is
+    # not an export-only meter. Publishing 0 would drop "Zählerstand
+    # Verbrauch" to 0 and book the next real reading as consumption in full.
+    readings = [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 400.0),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 405.0),
+    ]
+    with pytest.raises(SmgwNoDataError, match="delivered them before"):
+        _client()._process_readings(
+            date(2026, 5, 15), readings, GO_ZONES, BOTH_REGISTERS
+        )
+
+
+def test_export_only_meter_stays_export_only_without_known_import():
+    readings = [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 400.0),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 405.0),
+    ]
+    daily = _client()._process_readings(
+        date(2026, 5, 15), readings, GO_ZONES, frozenset({OBIS_EXPORT})
+    )
+    assert daily.daily_import_total == 0.0
+    assert daily.daily_export_total == 5.0
+
+
 def test_missing_required_import_reading_raises():
     # Import present at 00:00 and the tariff switch, but the mandatory
     # next-day-midnight closing reading is absent. This is an incomplete

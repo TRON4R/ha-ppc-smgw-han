@@ -49,6 +49,8 @@ from .const import (
     ISSUE_METER_MISSING_SEVERAL,
     ISSUE_NO_RECENT_DATA,
     NOTIFY_DATA_GAP,
+    OBIS_EXPORT,
+    OBIS_IMPORT,
     RETRY_DELAYS_MINUTES,
     SENSOR_DAILY_CONSUMPTION_TOTAL,
     SENSOR_DAILY_FEEDIN_TOTAL,
@@ -89,6 +91,12 @@ _ZONE_DEPENDENT_KEY_PREFIXES = (
     "daily_consumption_slot_",
     "meter_consumption_switch_",
 )
+
+# Store key for the registers (OBIS codes) the configured meter has delivered,
+# with that meter's number: {"meter": "1lgz...", "obis": [...]}. It lives in
+# the store only and never in coordinator.data, which the diagnostics file
+# shows in full - the meter number must not appear there unmasked.
+_REGISTERS_KEY = "_registers"
 
 
 def no_data_issue_id(entry_id: str) -> str:
@@ -186,6 +194,10 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # leak class that bit the 00:15 listener before v3.0.0-beta.3.
         self._unsub_retry: CALLBACK_TYPE | None = None
         self._retry_attempt = 0
+        # Registers (OBIS codes) the configured meter has delivered on earlier
+        # days. A day without any reading of a known register is a gap, not a
+        # meter that lacks it (see SmgwClient._process_readings).
+        self._known_registers: set[str] = set()
         # Fires at midnight of a scheduled tariff-zone change (see
         # zone_schedule.py). Cancelled on unload like every other timer.
         self._unsub_zone_switch: CALLBACK_TYPE | None = None
@@ -215,6 +227,9 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._store.async_remove()
             stored = None
         if stored and isinstance(stored, dict):
+            self._known_registers = self._registers_from_store(
+                stored.pop(_REGISTERS_KEY, None), stored
+            )
             # Two different questions, deliberately answered separately:
             #
             #  - Publication safety (here): may the cached per-zone values be
@@ -824,6 +839,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 yesterday,
                 zones=self.tariff_zones_for(yesterday),
                 target_meter_id=target_meter_id,
+                known_registers=frozenset(self._known_registers),
             )
         except SmgwAuthError as err:
             raise ConfigEntryAuthFailed(
@@ -920,8 +936,22 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # still fit the sensors after a restart.
         data["_slot_zone_names"] = self._slot_zone_names
 
+        # Remember every register the meter delivered, also through the
+        # placeholders the gateway lists for a missing quarter hour.
+        self._known_registers |= {
+            reading.obis_code for reading in daily_data.raw_readings
+        }
+
         # Persist to store
-        await self._store.async_save(dict(data))
+        await self._store.async_save(
+            {
+                **data,
+                _REGISTERS_KEY: {
+                    "meter": target_meter_id,
+                    "obis": sorted(self._known_registers),
+                },
+            }
+        )
 
         feedin = daily_data.daily_export_total
         _LOGGER.info(
@@ -1009,6 +1039,32 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _zones_config(self) -> list[dict[str, str]]:
         """The raw Mon-Fri tariff-zone definition valid today."""
         return self._layout_for(dt_util.now().date())[zone_schedule.ZONES]
+
+    def _registers_from_store(
+        self, registers: Any, stored: dict[str, Any]
+    ) -> set[str]:
+        """The registers the configured meter is known to have delivered.
+
+        Only a list written for the meter configured now counts: after a
+        meter swap the new meter starts from scratch. A store from before
+        3.9.7 has no list yet; a positive closing reading there shows that
+        the meter has the register, which covers the first day after the
+        update. A meter without a register shows 0 there, and None stands
+        for a day whose value was unknown.
+        """
+        if isinstance(registers, dict):
+            if registers.get("meter") != self.config_entry.data.get(CONF_METER_ID):
+                return set()
+            return {str(obis) for obis in registers.get("obis") or ()}
+        known: set[str] = set()
+        for key, obis in (
+            (SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE, OBIS_IMPORT),
+            (SENSOR_METER_FEEDIN_PREV_DAY_CLOSE, OBIS_EXPORT),
+        ):
+            value = stored.get(key)
+            if isinstance(value, (int, float)) and value > 0:
+                known.add(obis)
+        return known
 
     def _cached_split_is_current(self, stored: dict[str, Any]) -> bool:
         """Would today's configuration split the cached day the same way?"""

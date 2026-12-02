@@ -1172,17 +1172,20 @@ class SmgwClient:
         target_date: date,
         zones: TariffZones,
         target_meter_id: str | None = None,
+        known_registers: frozenset[str] = frozenset(),
     ) -> DailyData:
         """Fetch and process daily data for a given date.
 
         ``zones`` is the parsed tariff-zone definition (see :data:`TariffZones`).
         If ``target_meter_id`` is given, that specific meter from the SMGW
         dropdown is queried; otherwise the first option is used (legacy
-        behaviour for single-meter SMGWs).
+        behaviour for single-meter SMGWs). ``known_registers`` names the
+        registers (OBIS codes) this meter has delivered before, see
+        :meth:`_process_readings`.
         """
         async with self._lock:
             return await self._fetch_daily_data_locked(
-                target_date, zones, target_meter_id
+                target_date, zones, target_meter_id, known_registers
             )
 
     async def _fetch_daily_data_locked(
@@ -1190,6 +1193,7 @@ class SmgwClient:
         target_date: date,
         zones: TariffZones,
         target_meter_id: str | None,
+        known_registers: frozenset[str] = frozenset(),
     ) -> DailyData:
         """Body of :meth:`async_fetch_daily_data`, run under ``self._lock``."""
         try:
@@ -1230,7 +1234,9 @@ class SmgwClient:
                     f"No meter readings found for {target_date}"
                 )
 
-            daily_data = self._process_readings(target_date, all_readings, zones)
+            daily_data = self._process_readings(
+                target_date, all_readings, zones, known_registers
+            )
             if self._gateway_id is None:
                 await self._read_gateway_id(target_date, target_meter_id)
             return daily_data
@@ -1461,6 +1467,7 @@ class SmgwClient:
         target_date: date,
         readings: list[MeterReading],
         zones: TariffZones,
+        known_registers: frozenset[str] = frozenset(),
     ) -> DailyData:
         """Process raw readings into DailyData with tariff calculations.
 
@@ -1469,6 +1476,11 @@ class SmgwClient:
         day. Each boundary reading is resolved within a tolerance window of
         +/- 7 minutes to match the 15-minute grid. Segments sharing a zone
         name are summed into one zone total.
+
+        ``known_registers`` holds the OBIS codes this meter has delivered on
+        earlier days. A register without a single reading on the target day
+        then counts as a gap in the gateway's data instead of a meter that
+        lacks it: see the two places where it is consulted.
         """
         next_day = target_date + timedelta(days=1)
 
@@ -1555,6 +1567,17 @@ class SmgwClient:
                     f"Available timestamps: {all_timestamps}"
                 )
             import_boundaries = [r.value for r in import_rs]
+        elif OBIS_IMPORT in known_registers:
+            # This meter has delivered consumption (1.8.0) before, so a day
+            # without any is a gap, not an export-only meter. Publishing 0
+            # would drop "Zählerstand Verbrauch Endstand Vortag" to 0, which
+            # Home Assistant reads as a meter reset (total_increasing): the
+            # next real reading would then be booked as consumption in full.
+            # Rejected like a day with a missing import boundary.
+            raise SmgwNoDataError(
+                f"No import (1.8.0) readings for {target_date}, although "
+                f"this meter delivered them before"
+            )
         else:
             # Export-only meter (e.g. dedicated PV-production meter on a
             # Modul-2 SMGW where the production meter only exposes 2.8.0).
@@ -1567,16 +1590,28 @@ class SmgwClient:
             )
             import_boundaries = [0.0] * len(boundary_times)
 
-        # Export readings are optional: a meter without any 2.8.0 reading has
-        # no feed-in (no PV system), which is a real 0. A meter that does
-        # record feed-in but lacks one of the two midnight readings is a
-        # different case: that day's feed-in is UNKNOWN. Publishing 0 instead
+        # Export readings are optional: a meter that has never delivered a
+        # 2.8.0 reading has no feed-in (no PV system), which is a real 0.
+        # A meter that has delivered them before (known_registers) but has
+        # none today, or one that lacks one of the two midnight readings, is
+        # a different case: that day's feed-in is UNKNOWN. Publishing 0 instead
         # would book a wrong day into the statistics and, with the closing
         # reading missing, publish the day's opening reading as "Endstand
         # Vortag" (the mistake of issue #35). The import values do not depend
         # on 2.8.0 and are published as usual; a reading that is there (e.g.
         # the closing one) is published too.
-        if not export_readings:
+        if not export_readings and OBIS_EXPORT in known_registers:
+            # The meter has delivered feed-in before: a day without any 2.8.0
+            # reading is a gap, and 0 would drop "Zählerstand Einspeisung
+            # Endstand Vortag" to 0 - a meter reset for Home Assistant, which
+            # would then book the next real reading as feed-in in full.
+            _LOGGER.warning(
+                "No feed-in (2.8.0) readings for %s, although this meter "
+                "delivered them before — feed-in of that day stays unknown, "
+                "consumption values are not affected",
+                target_date,
+            )
+        elif not export_readings:
             _LOGGER.info(
                 "No export (2.8.0) readings found for %s — "
                 "assuming no feed-in (no PV system)",

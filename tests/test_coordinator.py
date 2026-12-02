@@ -37,6 +37,8 @@ from custom_components.smgw_han.const import (
     RETRY_DELAYS_MINUTES,
     SENSOR_DAILY_CONSUMPTION_TOTAL,
     SENSOR_DAILY_FEEDIN_TOTAL,
+    OBIS_EXPORT,
+    OBIS_IMPORT,
     SENSOR_DATE,
     SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE,
     SENSOR_METER_FEEDIN_PREV_DAY_CLOSE,
@@ -51,6 +53,7 @@ from custom_components.smgw_han.coordinator import (
 )
 from custom_components.smgw_han.smgw_client import (
     DailyData,
+    MeterReading,
     SmgwAuthError,
     SmgwClient,
     SmgwClientError,
@@ -98,11 +101,14 @@ class _FetchStub:
         self._result = result
         self._exc = exc
         self.calls = 0
+        self.known_registers = None
 
     async def async_fetch_daily_data(
         self, target_date, zones=None, target_meter_id=None,
+        known_registers=frozenset(),
     ):
         self.calls += 1
+        self.known_registers = known_registers
         if self._exc is not None:
             raise self._exc
         return self._result
@@ -344,6 +350,86 @@ def _coordinator_with_store(
             "data": stored,
         }
     return SmgwCoordinator(hass, entry, stub)
+
+
+def _day_with_registers(target_date, *obis_codes) -> DailyData:
+    """The standard test day, with one raw reading per given register."""
+    daily = _daily_data(target_date)
+    daily.raw_readings = [
+        MeterReading(
+            timestamp=datetime.combine(target_date, time(0, 0, 1)),
+            obis_code=obis,
+            value=1.0,
+            unit="kWh",
+            quality="valid",
+        )
+        for obis in obis_codes
+    ]
+    return daily
+
+
+async def test_delivered_registers_are_remembered(
+    hass: HomeAssistant, hass_storage: dict
+):
+    """A register once delivered makes a day without it a gap, not "none"."""
+    yesterday = dt_util.now().date() - timedelta(days=1)
+    stub = _FetchStub(
+        result=_day_with_registers(yesterday, OBIS_IMPORT, OBIS_EXPORT)
+    )
+    coord = _fetch_coordinator(hass, stub)
+
+    await coord._async_do_daily_fetch()
+    assert stub.known_registers == frozenset()  # nothing known yet
+
+    stored = hass_storage[f"{DOMAIN}_{coord.config_entry.entry_id}"]["data"]
+    assert stored["_registers"] == {
+        "meter": "M",
+        "obis": sorted([OBIS_EXPORT, OBIS_IMPORT]),
+    }
+    # The meter number stays out of coordinator.data, which the diagnostics
+    # file shows in full.
+    assert "_registers" not in coord.data
+
+    # The next day's fetch (an older stored day, so it is not skipped).
+    coord.async_set_updated_data({**coord.data, SENSOR_DATE: "2000-01-01"})
+    await coord._async_do_daily_fetch()
+    assert stub.calls == 2
+    assert stub.known_registers == {OBIS_IMPORT, OBIS_EXPORT}
+
+
+@pytest.mark.parametrize(
+    ("registers", "feedin_close", "expected"),
+    [
+        # Written for the meter configured now: taken over.
+        ({"meter": "M", "obis": [OBIS_EXPORT, OBIS_IMPORT]}, 500.0,
+         {OBIS_IMPORT, OBIS_EXPORT}),
+        # Written for the meter before a swap: the new one starts afresh.
+        ({"meter": "OLD", "obis": [OBIS_EXPORT, OBIS_IMPORT]}, 500.0, set()),
+        # Store from 3.9.6 or older: positive closing readings tell.
+        (None, 500.0, {OBIS_IMPORT, OBIS_EXPORT}),
+        # ... and a meter without PV keeps "no feed-in register".
+        (None, 0.0, {OBIS_IMPORT}),
+        # An unknown last value tells nothing.
+        (None, None, {OBIS_IMPORT}),
+    ],
+)
+async def test_remembered_registers_are_restored(
+    hass: HomeAssistant, hass_storage: dict, registers, feedin_close, expected
+):
+    yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
+    stored = _stored_day(OLD_ZONES, yesterday)
+    stored["meter_feedin_prev_day_close"] = feedin_close
+    if registers is not None:
+        stored["_registers"] = registers
+    coord = _coordinator_with_store(
+        hass, hass_storage, _FetchStub(), OLD_ZONES, stored
+    )
+
+    await coord.async_setup()
+
+    assert coord._known_registers == expected
+    assert "_registers" not in coord.data
+    await coord.async_unload()
 
 
 async def test_zone_change_withholds_stale_zone_values_on_no_data(
@@ -1107,10 +1193,11 @@ class _ZoneCapturingStub(_FetchStub):
 
     async def async_fetch_daily_data(
         self, target_date, zones=None, target_meter_id=None,
+        known_registers=frozenset(),
     ):
         self.zones = zones
         return await super().async_fetch_daily_data(
-            target_date, zones, target_meter_id
+            target_date, zones, target_meter_id, known_registers
         )
 
 
