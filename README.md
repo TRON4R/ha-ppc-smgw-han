@@ -328,7 +328,7 @@ Die Kachel zeigt die letzten 30 Tage als gestapeltes Balkendiagramm:
 - **Tooltip** (mouse-over): Einzelwerte je Tarifsegment pro Tag
 - **Kopfzeile**: Verbrauch des zuletzt erfassten Tages je Segment
 
-Jeder Balken steht bei dem Tag, an dem der Strom verbraucht wurde. Das ist nicht selbstverständlich: Die Tageswerte kommen erst nach Mitternacht in Home Assistant an, und Home Assistant verbucht sie an dem Tag, an dem sie eintreffen. Die Kachel schiebt jede Serie deshalb mit `offset: '+1d'` um einen Tag zurück. Übernimm das auch in eigene Karten, die mit `statistics:` arbeiten.
+Jeder Balken steht bei dem Tag, an dem der Strom verbraucht wurde. Das ist nicht selbstverständlich: Die Tageswerte kommen erst nach Mitternacht in Home Assistant an, und Home Assistant verbucht sie an dem Tag, an dem sie eintreffen. Die Kachel schiebt jede Serie deshalb mit `offset: '+23h'` zurück. Warum nicht `'+1d'`: ApexCharts rechnet einen Tag als feste 24 Stunden. Am Tag der Umstellung auf die Sommerzeit, der nur 23 Stunden hat, landete der Balken damit beim Vortag. Mit `'+23h'` steht er an jedem Tag richtig, an den übrigen Tagen eine Stunde nach Mitternacht, was man nicht sieht. Übernimm das auch in eigene Karten, die mit `statistics:` arbeiten.
 
 ### Einbindung
 

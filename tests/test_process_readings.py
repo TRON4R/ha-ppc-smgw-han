@@ -7,7 +7,7 @@ from datetime import date, datetime, time
 
 import pytest
 
-from custom_components.smgw_han.const import OBIS_IMPORT
+from custom_components.smgw_han.const import OBIS_EXPORT, OBIS_IMPORT
 from custom_components.smgw_han.smgw_client import (
     MeterReading,
     SmgwClient,
@@ -109,6 +109,68 @@ def test_import_only_assumes_zero_feedin():
     daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
     assert daily.daily_export_total == 0.0
     assert daily.daily_import_total == 10.0
+
+
+def _complete_import_day() -> list[MeterReading]:
+    """All three Go boundaries of 2026-05-15 for 1.8.0 (10 kWh that day)."""
+    return [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_IMPORT, 1000.0),
+        _mr(datetime(2026, 5, 15, 5, 0, 1), OBIS_IMPORT, 1002.5),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_IMPORT, 1010.0),
+    ]
+
+
+def _assert_import_published(daily) -> None:
+    assert daily.daily_import_total == 10.0
+    assert daily.zone_totals == {"Go": 2.5, "Standard": 7.5}
+    assert daily.import_boundaries == [1000.0, 1002.5, 1010.0]
+
+
+def test_missing_feedin_closing_reading_leaves_feedin_unknown(caplog):
+    # The meter records feed-in (400 -> 405 kWh that day), but the closing
+    # midnight reading of 2.8.0 is missing. Until 3.9.5 this published 0 kWh
+    # feed-in and the OPENING reading 400 as "Endstand Vortag".
+    readings = _complete_import_day() + [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 400.0),
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_EXPORT, 403.0),
+    ]
+    with caplog.at_level(logging.WARNING):
+        daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+
+    assert daily.daily_export_total is None
+    assert daily.export_next_midnight is None
+    assert daily.export_midnight == 400.0
+    _assert_import_published(daily)
+    assert "Export 00:00 on 2026-05-16" in caplog.text
+
+
+def test_missing_feedin_opening_reading_keeps_the_closing_one():
+    readings = _complete_import_day() + [
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_EXPORT, 403.0),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 405.0),
+    ]
+    daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+
+    assert daily.daily_export_total is None
+    assert daily.export_midnight is None
+    # The closing reading itself is valid and stays published.
+    assert daily.export_next_midnight == 405.0
+    _assert_import_published(daily)
+
+
+def test_feedin_only_during_the_day_does_not_abort_the_day():
+    # 2.8.0 readings exist, but neither midnight one: until 3.9.5 the whole
+    # fetch failed with a TypeError although the consumption was complete.
+    readings = _complete_import_day() + [
+        _mr(datetime(2026, 5, 15, 8, 0, 1), OBIS_EXPORT, 401.0),
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_EXPORT, 403.0),
+    ]
+    daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+
+    assert daily.daily_export_total is None
+    assert daily.export_midnight is None
+    assert daily.export_next_midnight is None
+    _assert_import_published(daily)
 
 
 def test_missing_required_import_reading_raises():
