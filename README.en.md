@@ -329,7 +329,7 @@ The card displays the last 30 days as a stacked bar chart:
 - Tooltip (mouse-over): Individual values per tariff segment per day
 - Header: Consumption of the most recent recorded day per segment
 
-Each bar sits on the day the energy was actually used. That is not a given: the daily values only reach Home Assistant after midnight, and Home Assistant books them on the day they arrive. The card therefore shifts every series back by one day with `offset: '+1d'`. Do the same in your own cards that use `statistics:`.
+Each bar sits on the day the energy was actually used. That is not a given: the daily values only reach Home Assistant after midnight, and Home Assistant books them on the day they arrive. The card therefore shifts every series back with `offset: '+23h'`. Why not `'+1d'`: ApexCharts counts a day as a fixed 24 hours. On the day the clocks go forward, which has only 23 hours, the bar would land on the day before. With `'+23h'` it sits on the right day every time; on all other days it sits one hour after midnight, which is not visible. Do the same in your own cards that use `statistics:`.
 
 ### How to add it
 

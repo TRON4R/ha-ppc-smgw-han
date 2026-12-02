@@ -265,6 +265,10 @@ def _cms_name_with_device(cms_name: str | None, suffix: str) -> str | None:
 def _reading_to_dict(reading: MeterReading) -> dict[str, Any]:
     return {
         "timestamp": reading.timestamp.isoformat(),
+        # The local time repeats in the autumn DST hour, so two readings of
+        # the same register can share "timestamp"; the UTC moment never does
+        # (same column as in the CSV and XLSX exports).
+        "timestamp_utc": utc_instant(reading.timestamp).isoformat(),
         "obis_code": reading.obis_code,
         "value": reading.value,
         "unit": reading.unit,
@@ -941,10 +945,24 @@ async def _run_export_call(
     return response
 
 
+def _as_local_naive(value: datetime) -> datetime:
+    """A service datetime in naive local time, like every other time here.
+
+    ``cv.datetime`` keeps a time zone when the text carries one, as every
+    template such as ``{{ now() }}`` or ``{{ today_at('00:00') }}`` does.
+    Compared with the naive "now" in _validate_range that raised a
+    TypeError, and its wall-clock time would have reached the gateway
+    unconverted. The export form converts the same way (config_flow).
+    """
+    if value.tzinfo is None:
+        return value
+    return dt_util.as_local(value).replace(tzinfo=None)
+
+
 async def _async_handle_export_readings(call: ServiceCall) -> ServiceResponse:
     """Handle ``smgw_han.export_readings`` (explicit from/to)."""
-    from_dt: datetime = call.data[ATTR_FROM_DATETIME]
-    to_dt: datetime = call.data[ATTR_TO_DATETIME]
+    from_dt = _as_local_naive(call.data[ATTR_FROM_DATETIME])
+    to_dt = _as_local_naive(call.data[ATTR_TO_DATETIME])
     _validate_range(from_dt, to_dt)
     return await _run_export_call(call, from_dt, to_dt)
 

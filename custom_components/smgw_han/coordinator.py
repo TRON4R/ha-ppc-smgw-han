@@ -923,16 +923,17 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Persist to store
         await self._store.async_save(dict(data))
 
+        feedin = daily_data.daily_export_total
         _LOGGER.info(
             "Successfully fetched SMGW data for %s: "
-            "Import total=%.4f kWh (%s), Export total=%.4f kWh",
+            "Import total=%.4f kWh (%s), Export total=%s",
             yesterday,
             daily_data.daily_import_total,
             ", ".join(
                 f"{name}={val:.4f}"
                 for name, val in daily_data.zone_totals.items()
             ),
-            daily_data.daily_export_total,
+            f"{feedin:.4f} kWh" if feedin is not None else "unknown",
         )
 
         # Update coordinator data (triggers sensor updates)

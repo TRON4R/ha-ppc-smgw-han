@@ -40,6 +40,15 @@ apex_config:
   tooltip:
     x:
       format: d. MMM yyyy
+# Why offset '+23h' and not '+1d':
+# The daily values only arrive after midnight, so Home Assistant books them
+# on the following day. The offset moves each bar back to the day the energy
+# was used. ApexCharts, however, counts '+1d' as a fixed 24 hours. On the day
+# the clocks go forward to summer time (only 23 hours long) the bar would
+# land on the day before, and the tooltip and the CSV export would show the
+# wrong date. '+23h' prevents this wrong day assignment; on all other days
+# the bar sits one hour after midnight, which is not visible.
+# (Home Assistant drops these comments when the card is saved.)
 series:
   - entity: sensor.octopus_smgw_tagesverbrauch_zeitfenster_2
     type: column
@@ -50,7 +59,7 @@ series:
       type: change
       period: day
       align: start
-    offset: '+1d'
+    offset: '+23h' # not '+1d', see the comment above "series"
     show:
       datalabels: false
       offset_in_name: false
@@ -63,7 +72,7 @@ series:
       type: change
       period: day
       align: start
-    offset: '+1d'
+    offset: '+23h' # not '+1d', see the comment above "series"
     show:
       datalabels: false
       offset_in_name: false

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from openpyxl import load_workbook
@@ -13,10 +14,11 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from ha_testing import MockConfigEntry
 from yarl import URL
 
-from custom_components.smgw_han.const import DOMAIN
+from custom_components.smgw_han.const import DOMAIN, OBIS_IMPORT
 from custom_components.smgw_han.services import (
     DEVICE_NAME_MAX_CHARS,
     _cms_name_with_device,
@@ -33,6 +35,7 @@ NOTIFY = "custom_components.smgw_han.services.persistent_notification.async_crea
 FIXTURE = Path(__file__).parent / "fixtures" / "cms_sample.xml.cms"
 # A real export of the owner's old gateway, signature included.
 SIGNED = Path(__file__).parent / "fixtures" / "cms_dst_spring_2026-03-29.xml.cms"
+AUTUMN = Path(__file__).parent / "fixtures" / "cms_dst_autumn_2025-10-26.xml.cms"
 
 
 @pytest.fixture(autouse=True)
@@ -231,6 +234,85 @@ async def test_service_no_notification_without_files(hass: HomeAssistant):
             return_response=True,
         )
     assert not mock_notify.called
+
+
+class RecordingCoordinator(FakeCoordinator):
+    """Remembers the range it was asked for."""
+
+    requested: tuple[datetime, datetime] | None = None
+
+    async def async_download_cms(self, from_dt, to_dt):
+        self.requested = (from_dt, to_dt)
+        return await super().async_download_cms(from_dt, to_dt)
+
+
+@pytest.mark.parametrize("utc_suffix", ["Z", "+00:00"])
+async def test_export_readings_accepts_times_with_a_time_zone(
+    hass: HomeAssistant, utc_suffix: str
+):
+    # Templates like {{ now() }} or {{ today_at('00:00') }} hand over times
+    # with a time zone. Until 3.9.5 the range check compared them with a
+    # naive "now" and the call failed with a TypeError.
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    berlin = ZoneInfo("Europe/Berlin")
+    day = dt_util.now().date() - timedelta(days=2)
+    start = datetime.combine(day, time(0, 0), tzinfo=berlin)
+    end = datetime.combine(day + timedelta(days=1), time(0, 15), tzinfo=berlin)
+    coordinator = RecordingCoordinator()
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    entry.runtime_data = coordinator
+    async_setup_services(hass)
+
+    response = await hass.services.async_call(
+        DOMAIN,
+        "export_readings",
+        {
+            # The start in UTC, the end with its local offset.
+            "from_datetime": (
+                start.astimezone(UTC).replace(tzinfo=None).isoformat()
+                + utc_suffix
+            ),
+            "to_datetime": end.isoformat(),
+        },
+        blocking=True,
+        return_response=True,
+    )
+
+    assert response["reading_count"] == 5
+    # The gateway gets the local wall-clock times, whatever zone came in.
+    assert coordinator.requested == (
+        datetime.combine(day, time(0, 0)),
+        datetime.combine(day + timedelta(days=1), time(0, 15)),
+    )
+
+
+async def test_response_tells_the_repeated_autumn_hour_apart(
+    hass: HomeAssistant,
+):
+    # On the autumn DST day 02:00-02:59 occurs twice: two readings of the same
+    # register share the local "timestamp", their "timestamp_utc" differs.
+    class AutumnCoordinator(FakeCoordinator):
+        async def async_download_cms(self, from_dt, to_dt):
+            return AUTUMN.read_bytes(), "export.sm_data.xml.cms"
+
+    response = await run_export(
+        hass,
+        AutumnCoordinator(),
+        datetime(2025, 10, 26, 0, 0, 0),
+        datetime(2025, 10, 27, 0, 15, 0),
+        download_cms=False,
+        do_csv=False,
+        do_xlsx=False,
+    )
+
+    readings = [r for r in response["readings"] if r["obis_code"] == OBIS_IMPORT]
+    repeated = [r for r in readings if r["timestamp"] == "2025-10-26T02:30:01"]
+    assert [r["timestamp_utc"] for r in repeated] == [
+        "2025-10-26T00:30:01+00:00",  # first pass, summer time (2A)
+        "2025-10-26T01:30:01+00:00",  # second pass, winter time (2B)
+    ]
+    assert len({r["timestamp_utc"] for r in readings}) == len(readings)
 
 
 async def test_run_export_no_data_raises(hass: HomeAssistant):

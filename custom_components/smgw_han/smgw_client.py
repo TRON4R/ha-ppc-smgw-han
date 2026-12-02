@@ -430,15 +430,20 @@ class DailyData:
     entries between are the configured switch times. ``zone_totals`` maps each
     distinct zone name (in order of first appearance) to the summed kWh of its
     segments.
+
+    The three feed-in (2.8.0) values are ``None`` when the meter does record
+    feed-in but a reading the value depends on is missing: that day's
+    feed-in is unknown, not zero. A meter without any 2.8.0 reading has
+    0.0 throughout.
     """
 
     date: date
     import_boundaries: list[float]
-    export_midnight: float
-    export_next_midnight: float
+    export_midnight: float | None
+    export_next_midnight: float | None
     zone_totals: dict[str, float]
     daily_import_total: float
-    daily_export_total: float
+    daily_export_total: float | None
     raw_readings: list[MeterReading] = field(default_factory=list)
 
 
@@ -1562,32 +1567,34 @@ class SmgwClient:
             )
             import_boundaries = [0.0] * len(boundary_times)
 
-        # Export readings are optional (not all meters have PV / feed-in)
-        if export_a is None or export_c is None:
-            if not export_readings:
-                _LOGGER.info(
-                    "No export (2.8.0) readings found for %s — "
-                    "assuming no feed-in (no PV system)",
-                    target_date,
-                )
-                export_a = 0.0
-                export_c = 0.0
-            elif export_a is not None:
-                # Have start but not end — cannot compute delta
-                _LOGGER.warning(
-                    "Missing export end reading for %s "
-                    "(start=%.4f, end=missing) — setting feed-in to 0",
-                    target_date, export_a,
-                )
-                export_c = export_a
-            else:
-                # Have end but not start — cannot compute delta
-                _LOGGER.warning(
-                    "Missing export start reading for %s "
-                    "(start=missing, end=%.4f) — setting feed-in to 0",
-                    target_date, export_c,
-                )
-                export_a = export_c
+        # Export readings are optional: a meter without any 2.8.0 reading has
+        # no feed-in (no PV system), which is a real 0. A meter that does
+        # record feed-in but lacks one of the two midnight readings is a
+        # different case: that day's feed-in is UNKNOWN. Publishing 0 instead
+        # would book a wrong day into the statistics and, with the closing
+        # reading missing, publish the day's opening reading as "Endstand
+        # Vortag" (the mistake of issue #35). The import values do not depend
+        # on 2.8.0 and are published as usual; a reading that is there (e.g.
+        # the closing one) is published too.
+        if not export_readings:
+            _LOGGER.info(
+                "No export (2.8.0) readings found for %s — "
+                "assuming no feed-in (no PV system)",
+                target_date,
+            )
+            export_a = 0.0
+            export_c = 0.0
+        elif export_a is None or export_c is None:
+            missing_export = [
+                f"Export 00:00 on {day}"
+                for day, value in ((target_date, export_a), (next_day, export_c))
+                if value is None
+            ]
+            _LOGGER.warning(
+                "Missing feed-in reading(s) for %s: %s — feed-in of that day "
+                "stays unknown, consumption values are not affected",
+                target_date, ", ".join(missing_export),
+            )
 
         # Segment diff = boundary[i+1] - boundary[i]; segments sharing a zone
         # name are summed into one zone total (insertion order = order of
@@ -1618,7 +1625,11 @@ class SmgwClient:
         daily_import_total = round(
             import_boundaries[-1] - import_boundaries[0], 4
         )
-        daily_export_total = round(export_c - export_a, 4)
+        daily_export_total = (
+            round(export_c - export_a, 4)
+            if export_a is not None and export_c is not None
+            else None
+        )
 
         # Negative daily deltas on a cumulative register are impossible.
         # Within the rounding band -> clamp to 0; materially negative ->
@@ -1626,7 +1637,9 @@ class SmgwClient:
         # values are kept) instead of publishing a plausible-looking nonsense
         # value into the long-term statistics (e.g. after a meter swap the
         # new register starts near 0, making C - A hugely negative).
-        def _clamp(value: float) -> float:
+        def _clamp(value: float | None) -> float | None:
+            if value is None:
+                return None
             return 0.0 if -NEGATIVE_TOLERANCE_KWH < value < 0.0 else value
 
         zone_totals = {name: _clamp(val) for name, val in zone_totals.items()}
@@ -1642,7 +1655,9 @@ class SmgwClient:
             ("Total export", daily_export_total),
         ]
         negative = [
-            f"{label}={val:.4f} kWh" for label, val in checks if val < 0
+            f"{label}={val:.4f} kWh"
+            for label, val in checks
+            if val is not None and val < 0
         ]
         if negative:
             raise SmgwNoDataError(

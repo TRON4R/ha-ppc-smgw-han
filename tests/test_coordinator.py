@@ -35,6 +35,8 @@ from custom_components.smgw_han.const import (
     ISSUE_FETCH_FAILED,
     ISSUE_FETCH_RETRYING,
     RETRY_DELAYS_MINUTES,
+    SENSOR_DAILY_CONSUMPTION_TOTAL,
+    SENSOR_DAILY_FEEDIN_TOTAL,
     SENSOR_DATE,
     SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE,
     SENSOR_METER_FEEDIN_PREV_DAY_CLOSE,
@@ -191,6 +193,23 @@ async def test_prev_day_close_sensors_report_day_end(hass: HomeAssistant):
     # The tariff-switch reading belongs to the fetched day itself and was
     # never affected — it must stay the inner boundary.
     assert coord.data["meter_consumption_switch_1"] == 1002.5
+
+
+async def test_unknown_feedin_is_published_as_unknown(hass: HomeAssistant):
+    """A day whose feed-in could not be computed still publishes consumption."""
+    yesterday = dt_util.now().date() - timedelta(days=1)
+    daily = _daily_data(yesterday)
+    daily.export_next_midnight = None
+    daily.daily_export_total = None
+    coord = _fetch_coordinator(hass, _FetchStub(result=daily))
+
+    assert await coord._async_do_daily_fetch() is True
+
+    assert coord.data[SENSOR_DATE] == yesterday.isoformat()
+    assert coord.data[SENSOR_DAILY_CONSUMPTION_TOTAL] == 10.0
+    assert coord.data[SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE] == 1010.0
+    assert coord.data[SENSOR_DAILY_FEEDIN_TOTAL] is None
+    assert coord.data[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] is None
 
 
 async def test_no_data_creates_repair_issue_and_keeps_data(hass: HomeAssistant):
