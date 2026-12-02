@@ -16,21 +16,41 @@ on:
 
 jobs:
   test:
-    name: Lint + pytest
+    name: Lint + pytest (${{ matrix.label }})
     runs-on: ubuntu-latest
+    # Two Home Assistant versions: the minimum declared in hacs.json and the
+    # current release. Home Assistant needs Python 3.14 since 2026.3, so with
+    # 3.13 the suite silently ran on 2026.2 - below the declared minimum.
+    # Each version comes with its own test package, which installs the
+    # matching homeassistant:
+    # - pytest-homeassistant-custom-component was retired in November 2026;
+    #   its last releases cover Home Assistant up to 2026.10, and 0.13.317 is
+    #   the earliest one for 2026.3 (there is none for 2026.3.0 itself).
+    # - pytest-homeassistant is Home Assistant's own successor (2026.11 on),
+    #   left unpinned so that a new Home Assistant release shows up here.
+    # tests/ha_testing.py imports the helpers from whichever is installed.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: minimum HA 2026.3
+            ha-test-package: pytest-homeassistant-custom-component==0.13.317
+          - label: current HA
+            ha-test-package: pytest-homeassistant
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.14"
           cache: pip
 
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements_test.txt
+          pip install -r requirements_test.txt "${{ matrix.ha-test-package }}"
+          python -c "from homeassistant.const import __version__; print('Home Assistant', __version__)"
 
       - name: Ruff
         run: ruff check custom_components tests

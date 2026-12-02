@@ -113,6 +113,17 @@ def log_row():
     return LogRow
 
 
+@pytest.fixture
+def hass_config_dir(hass_tmp_config_dir: str) -> str:
+    """Give every test its own writable Home Assistant config directory.
+
+    Exports are written below the config directory. Home Assistant's own test
+    package points its default at tests/testing_config inside this repository,
+    so without this override every run would leave export files there.
+    """
+    return hass_tmp_config_dir
+
+
 # Note: `enable_custom_integrations` (which requires the async `hass` fixture)
 # is opted into per-module via a local autouse fixture in the HA-harness test
 # files (test_config_flow.py, test_services.py). It is intentionally NOT global

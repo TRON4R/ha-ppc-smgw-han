@@ -19,11 +19,20 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
-from pytest_homeassistant_custom_component.components.recorder.common import (
-    async_wait_recording_done,
-    do_adhoc_statistics,
-)
+from ha_testing import MockConfigEntry
+
+# Same two test packages as in ha_testing.py; the recorder helpers are
+# imported here only, so the other test files do not load the recorder.
+try:
+    from pytest_homeassistant.components.recorder.common import (
+        async_wait_recording_done,
+        do_adhoc_statistics,
+    )
+except ImportError:
+    from pytest_homeassistant_custom_component.components.recorder.common import (
+        async_wait_recording_done,
+        do_adhoc_statistics,
+    )
 
 from custom_components.smgw_han.const import (
     CONF_INSTANCE_ID,
