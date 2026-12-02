@@ -225,7 +225,10 @@ class _FetchStub:
         pass
 
 
-    async def async_fetch_daily_data(self, target_date, zones=None, target_meter_id=None):
+    async def async_fetch_daily_data(
+        self, target_date, zones=None, target_meter_id=None,
+        known_registers=frozenset(),
+    ):
         self.calls += 1
         self.zones = zones
         if self._exc is not None:

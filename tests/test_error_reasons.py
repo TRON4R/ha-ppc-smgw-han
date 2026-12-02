@@ -290,7 +290,10 @@ class _FetchStub:
         self._exc = exc
         self._result = result
 
-    async def async_fetch_daily_data(self, target_date, zones=None, target_meter_id=None):
+    async def async_fetch_daily_data(
+        self, target_date, zones=None, target_meter_id=None,
+        known_registers=frozenset(),
+    ):
         if self._exc is not None:
             raise self._exc
         return self._result

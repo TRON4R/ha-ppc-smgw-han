@@ -71,7 +71,10 @@ class _GatewayStub:
     async def close(self):
         pass
 
-    async def async_fetch_daily_data(self, target_date, zones=None, target_meter_id=None):
+    async def async_fetch_daily_data(
+        self, target_date, zones=None, target_meter_id=None,
+        known_registers=frozenset(),
+    ):
         return DailyData(
             date=target_date,
             import_boundaries=[1000.0, 1007.0],
