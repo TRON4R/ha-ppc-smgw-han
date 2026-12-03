@@ -37,6 +37,7 @@ from .const import (
     SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE,
     SENSOR_METER_FEEDIN_PREV_DAY_CLOSE,
     device_slug,
+    feedin_switch_key,
     slot_key,
     switch_key,
 )
@@ -50,6 +51,7 @@ DEFAULT_DEVICE_NAME = "PPC SMGW"
 # detect entities orphaned by a shrunk zone definition.
 _SLOT_UID_RE = re.compile(r"_daily_consumption_slot_(\d+)$")
 _SWITCH_UID_RE = re.compile(r"_meter_consumption_switch_(\d+)$")
+_FEEDIN_SWITCH_UID_RE = re.compile(r"_meter_feedin_switch_(\d+)$")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -127,8 +129,9 @@ def _dynamic_descriptions(
     """Build the config-dependent sensor descriptions from the zone list.
 
     One daily-consumption sensor per distinct zone name (numbered by
-    day_rules.zone_slots, so 2-zone installations keep slot_1/slot_2) and one
-    absolute meter-reading sensor per inner segment boundary.
+    day_rules.zone_slots, so 2-zone installations keep slot_1/slot_2) and, per
+    inner segment boundary, one absolute meter-reading sensor each for
+    consumption (1.8.0) and feed-in (2.8.0).
     """
     descriptions: list[SmgwSensorEntityDescription] = []
     # The optional Saturday/Sunday layouts feed the SAME sensors by zone name,
@@ -166,6 +169,24 @@ def _dynamic_descriptions(
                 icon="mdi:meter-electric",
             )
         )
+    # Feed-in counterpart, after the consumption switches so the existing
+    # entities keep their order. Without 2.8.0 data (meter or HAN account
+    # without feed-in) the value is None, i.e. "unknown" - never a made-up 0
+    # on a TOTAL_INCREASING sensor.
+    for n in range(1, switch_count + 1):
+        descriptions.append(
+            SmgwSensorEntityDescription(
+                key=feedin_switch_key(n),
+                translation_key="meter_feedin_switch",
+                translation_placeholders={"index": str(n)},
+                data_key=feedin_switch_key(n),
+                native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+                device_class=SensorDeviceClass.ENERGY,
+                state_class=SensorStateClass.TOTAL_INCREASING,
+                suggested_display_precision=4,
+                icon="mdi:meter-electric-outline",
+            )
+        )
     return descriptions
 
 
@@ -187,6 +208,7 @@ def _remove_stale_dynamic_entities(
         for pattern, allowed in (
             (_SLOT_UID_RE, slot_numbers),
             (_SWITCH_UID_RE, range(1, switch_count + 1)),
+            (_FEEDIN_SWITCH_UID_RE, range(1, switch_count + 1)),
         ):
             match = pattern.search(reg_entry.unique_id)
             if match and int(match.group(1)) not in allowed:

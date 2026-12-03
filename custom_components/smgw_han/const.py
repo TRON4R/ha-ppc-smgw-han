@@ -232,7 +232,10 @@ RETRY_DELAYS_MINUTES = (15, 30, 60, 120)
 # #35, fixed on main as v2.6.0 with store v5) — the bump forces one refetch
 # so the corrected value appears immediately after the update, including on
 # the upgrade path v2.6.0 (store 5) -> v3.0.0 (store 6).
-STORE_VERSION = 6
+# v7: feed-in readings at the tariff switch times (meter_feedin_switch_{n}) —
+# a cache written before has none, so the bump makes them appear right after
+# the update instead of with the next nightly fetch.
+STORE_VERSION = 7
 
 # Sensor keys (used in coordinator.data dict)
 SENSOR_DAILY_CONSUMPTION_TOTAL = "daily_consumption_total"
@@ -267,3 +270,8 @@ def slot_key(n: int) -> str:
 def switch_key(n: int) -> str:
     """Sensor key of the absolute meter reading at inner boundary ``n`` (1-based)."""
     return f"meter_consumption_switch_{n}"
+
+
+def feedin_switch_key(n: int) -> str:
+    """Sensor key of the absolute 2.8.0 reading at inner boundary ``n`` (1-based)."""
+    return f"meter_feedin_switch_{n}"

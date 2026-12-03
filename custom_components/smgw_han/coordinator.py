@@ -62,6 +62,7 @@ from .const import (
     ZONE_NAME,
     ZONE_TIME,
     device_slug,
+    feedin_switch_key,
     slot_key,
     switch_key,
 )
@@ -90,6 +91,7 @@ _LOGGER = logging.getLogger(__name__)
 _ZONE_DEPENDENT_KEY_PREFIXES = (
     "daily_consumption_slot_",
     "meter_consumption_switch_",
+    "meter_feedin_switch_",
 )
 
 # Store key for the registers (OBIS codes) the configured meter has delivered,
@@ -1394,7 +1396,8 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Zone totals become ``daily_consumption_slot_{n}`` (n = the slot number,
         see day_rules.zone_slots); the absolute readings at the inner
-        boundaries become ``meter_consumption_switch_{n}``.
+        boundaries become ``meter_consumption_switch_{n}`` (1.8.0) and
+        ``meter_feedin_switch_{n}`` (2.8.0, ``None`` without feed-in data).
         """
         data = {
             SENSOR_DATE: daily_data.date.isoformat(),
@@ -1430,6 +1433,8 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 data[slot_key(n)] = daily_data.zone_totals.get(name, 0.0)
         for n, value in enumerate(daily_data.import_boundaries[1:-1], 1):
             data[switch_key(n)] = value
+        for n, value in enumerate(daily_data.export_boundaries[1:-1], 1):
+            data[feedin_switch_key(n)] = value
         return data
 
     async def async_unload(self) -> None:

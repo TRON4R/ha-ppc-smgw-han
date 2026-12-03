@@ -435,6 +435,11 @@ class DailyData:
     feed-in but a reading the value depends on is missing: that day's
     feed-in is unknown, not zero. A meter without any 2.8.0 reading has
     0.0 throughout.
+
+    ``export_boundaries`` holds the absolute 2.8.0 readings at the same
+    boundaries as ``import_boundaries``. An entry is ``None`` where no
+    reading exists - also on a meter or HAN account without any 2.8.0
+    reading: an absolute meter reading has no meaningful 0.0 fallback.
     """
 
     date: date
@@ -445,6 +450,7 @@ class DailyData:
     daily_import_total: float
     daily_export_total: float | None
     raw_readings: list[MeterReading] = field(default_factory=list)
+    export_boundaries: list[float | None] = field(default_factory=list)
 
 
 def find_closest_reading(
@@ -1508,9 +1514,20 @@ class SmgwClient:
         ]
         export_a_r = find_closest_reading(export_readings, boundary_times[0])
         export_c_r = find_closest_reading(export_readings, boundary_times[-1])
+        # The 2.8.0 readings at the inner boundaries (the switch times), for
+        # the feed-in counterpart of the per-switch meter readings. Resolved
+        # like the import boundaries, so the DST rules apply to both alike.
+        export_inner_rs = [
+            find_boundary_reading(export_readings, bt)
+            for bt in boundary_times[1:-1]
+        ]
 
         export_a = export_a_r.value if export_a_r is not None else None
         export_c = export_c_r.value if export_c_r is not None else None
+        export_boundaries = [
+            r.value if r is not None else None
+            for r in (export_a_r, *export_inner_rs, export_c_r)
+        ]
 
         # An "invalid" status (SMGW "ist valide" = 2 / CMS = 4) means the gateway
         # itself flagged that measurement as untrustworthy. Log it for visibility
@@ -1524,6 +1541,10 @@ class SmgwClient:
         anchor_candidates += [
             (f"Export 00:00 on {target_date}", export_a_r),
             (f"Export 00:00 on {next_day}", export_c_r),
+        ]
+        anchor_candidates += [
+            (f"Export {bt:%H:%M} on {bt.date()}", r)
+            for bt, r in zip(boundary_times[1:-1], export_inner_rs)
         ]
         invalid_anchors = [
             label
@@ -1720,4 +1741,5 @@ class SmgwClient:
             daily_import_total=daily_import_total,
             daily_export_total=daily_export_total,
             raw_readings=readings,
+            export_boundaries=export_boundaries,
         )
