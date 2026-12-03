@@ -335,11 +335,12 @@ def _coordinator_with_store(
     stub: _FetchStub,
     entry_zones: list[dict],
     stored: dict | None,
+    update_time: str | None = None,
 ) -> SmgwCoordinator:
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={CONF_METER_ID: "M", CONF_TARIFF_ZONES: entry_zones},
-    )
+    data = {CONF_METER_ID: "M", CONF_TARIFF_ZONES: entry_zones}
+    if update_time is not None:
+        data[CONF_UPDATE_TIME] = update_time
+    entry = MockConfigEntry(domain=DOMAIN, data=data)
     entry.add_to_hass(hass)
     if stored is not None:
         key = f"{DOMAIN}_{entry.entry_id}"
@@ -508,6 +509,67 @@ async def test_matching_zones_keep_cached_slot_values(
     assert coord.data["daily_consumption_slot_2"] == 7.5
     assert stub.calls == 0  # nothing changed -> no fetch
     assert coord._unsub_time_listener is not None  # successful setup schedules
+    await coord.async_unload()
+
+
+class _DayRecordingStub(_FetchStub):
+    """Fetch stub that also records which day was asked for."""
+
+    def __init__(self) -> None:
+        super().__init__(exc=SmgwNoDataError("not needed for the test"))
+        self.days: list[date] = []
+
+    async def async_fetch_daily_data(
+        self, target_date, zones=None, target_meter_id=None,
+    ):
+        self.days.append(target_date)
+        return await super().async_fetch_daily_data(
+            target_date, zones, target_meter_id
+        )
+
+
+@pytest.mark.parametrize(
+    ("update_time", "now", "stored_day", "expected_days"),
+    [
+        # 19:00 fetch, restart at noon (e.g. a Core update): yesterday's run
+        # is still to come, so the cached day before yesterday is current.
+        ("19:00:00", "2026-12-03T12:00:00+01:00", "2026-12-01", []),
+        # Same restart after 19:00: the run for yesterday is overdue.
+        ("19:00:00", "2026-12-03T19:30:00+01:00", "2026-12-01", [date(2026, 12, 2)]),
+        # Restart at noon with an older cache: only the due day is caught up.
+        ("19:00:00", "2026-12-03T12:00:00+01:00", "2026-11-30", [date(2026, 12, 1)]),
+        # Default 00:15 fetch: unchanged, yesterday is due all day long ...
+        ("00:15:00", "2026-12-03T12:00:00+01:00", "2026-12-01", [date(2026, 12, 2)]),
+        # ... except before 00:15, when its run has not happened yet.
+        ("00:15:00", "2026-12-03T00:05:00+01:00", "2026-12-01", []),
+        # Fetch time moved from 00:15 to 19:00 after the cache was written:
+        # a NEWER cached day than the due one is kept, never refetched.
+        ("19:00:00", "2026-12-03T12:00:00+01:00", "2026-12-02", []),
+    ],
+)
+async def test_startup_fetch_respects_the_fetch_time(
+    hass: HomeAssistant,
+    hass_storage: dict,
+    update_time: str,
+    now: str,
+    stored_day: str,
+    expected_days: list[date],
+):
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    stub = _DayRecordingStub()
+    coord = _coordinator_with_store(
+        hass,
+        hass_storage,
+        stub,
+        OLD_ZONES,
+        _stored_day(OLD_ZONES, stored_day),
+        update_time=update_time,
+    )
+
+    with freeze_time(datetime.fromisoformat(now)):
+        await coord.async_setup()
+
+    assert stub.days == expected_days
     await coord.async_unload()
 
 

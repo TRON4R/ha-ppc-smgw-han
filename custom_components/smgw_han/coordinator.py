@@ -276,24 +276,38 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
 
         # Check if we need to fetch: either no data at all, or stale data,
-        # or tariff time has changed since last fetch
-        yesterday = dt_util.now().date() - timedelta(days=1)
+        # or tariff time has changed since last fetch.
+        #
+        # "Stale" is measured against the newest day whose SCHEDULED fetch
+        # has already passed, not against the calendar yesterday: with a
+        # fetch time of 19:00, a restart at noon must not pull yesterday's
+        # values in early (they would appear at noon, and the 19:00 run
+        # would then find nothing new to publish).
+        due_day = self._latest_due_day()
         stored_date = self.data.get(SENSOR_DATE) if self.data else None
         needs_fetch = False
+        # The day a refetch is for: the due day when catching up, otherwise
+        # the cached day itself (a zone change re-splits that day).
+        yesterday = due_day
 
         if not self.data:
             _LOGGER.info(
                 "No stored data found - attempting initial data fetch"
             )
             needs_fetch = True
-        elif stored_date != yesterday.isoformat():
+        elif not stored_date or stored_date < due_day.isoformat():
             _LOGGER.info(
-                "Stored data is for %s but yesterday is %s - fetching update",
+                "Stored data is for %s but the last scheduled fetch was for"
+                " %s - fetching update",
                 stored_date,
-                yesterday,
+                due_day,
             )
             needs_fetch = True
         else:
+            try:
+                yesterday = date.fromisoformat(str(stored_date))
+            except ValueError:
+                yesterday = due_day
             # Check if the tariff-zone definition has changed since the last
             # stored data (any change — a switch time or a zone name — alters
             # the computed slots, so it must trigger a refetch).
@@ -360,6 +374,19 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # flagged yesterday would silently disappear on the next reboot
         # and only come back at the following nightly fetch.
         await self._async_check_data_gap()
+
+    def _latest_due_day(self) -> date:
+        """The newest day whose scheduled fetch time has already passed.
+
+        The nightly run at the configured time fetches the day before. So
+        once today's fetch time has passed, that is yesterday; before it,
+        the run for yesterday is still to come and the latest due day is the
+        day before yesterday. With the default 00:15 this is yesterday for
+        all but the first quarter hour of the day.
+        """
+        now = dt_util.now()
+        days_back = 1 if now.time() >= self._configured_fetch_time() else 2
+        return now.date() - timedelta(days=days_back)
 
     def _configured_fetch_time(self) -> time:
         """Return the configured daily fetch time, falling back to 00:15."""
