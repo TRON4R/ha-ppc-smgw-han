@@ -230,12 +230,37 @@ Was das praktisch bedeutet:
         type: change
         period: day
         align: start
-      offset: '+1d'
+      offset: '+23h'
       show:
         offset_in_name: false
   ```
 
-  `offset: '+1d'` holt die Werte des jeweils folgenden Tages an die richtige Stelle, `offset_in_name: false` verhindert, dass „+1d" an den Seriennamen angehängt wird.
+  `offset: '+23h'` holt die Werte des jeweils folgenden Tages an die richtige Stelle, `offset_in_name: false` verhindert, dass „+23h" an den Seriennamen angehängt wird. Warum `'+23h'` und nicht `'+1d'`, steht im README bei der [Dashboard-Kachel](https://github.com/TRON4R/ha-ppc-smgw-han#dashboard-kachel-verbrauchshistorie-t%C3%A4glich).
+
+- **Monatssummen in ApexCharts:** Die Monatsstatistik von Home Assistant (`period: month`) enthält den letzten Tag des Vormonats und lässt sich nicht verschieben: Ein `offset` ändert nur, wo der Balken steht, nicht, welche Tage darin stecken. Addiere stattdessen die verschobenen Tageswerte mit `group_by` zu Monaten. Das braucht die ApexCharts Card ab Version 2.4.0, erst seitdem ist ein `group_by`-Monat ein Kalendermonat:
+
+  ```yaml
+  graph_span: 3month
+  span:
+    end: month
+  series:
+    - entity: sensor.dein_smgw_tagesverbrauch_gesamt
+      type: column
+      statistics:
+        type: change
+        period: day
+        align: start
+      offset: '+23h'
+      group_by:
+        func: sum
+        duration: 1month
+      show:
+        offset_in_name: false
+  ```
+
+  `span: end: month` lässt jeden Balken am Monatsersten beginnen, `graph_span` legt fest, wie viele Monate die Karte zeigt.
+
+- **Karten mit festem Zeitraum, z. B. die Statistik-Karte von Home Assistant:** Verschiebe den Zeitraum um einen Tag, für November also vom 02.11. bis einschließlich 01.12.
 
 - **Zählerstand-Sensoren („Endstand Vortag")** sind davon kaum betroffen: Sie zeigen den Zählerstand von Mitternacht und sind beim Eintreffen nur etwa 15 Minuten alt. Waren sie bei dir 24 Stunden hinterher, nutzt du eine Version vor v2.6.0 – bitte aktualisieren.
 

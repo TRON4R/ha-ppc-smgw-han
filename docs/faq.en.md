@@ -230,12 +230,37 @@ What this means in practice:
         type: change
         period: day
         align: start
-      offset: '+1d'
+      offset: '+23h'
       show:
         offset_in_name: false
   ```
 
-  `offset: '+1d'` pulls each following day's value to the right place; `offset_in_name: false` keeps "+1d" from being appended to the series name.
+  `offset: '+23h'` pulls each following day's value to the right place; `offset_in_name: false` keeps "+23h" from being appended to the series name. Why `'+23h'` and not `'+1d'` is explained in the README under the [dashboard card](https://github.com/TRON4R/ha-ppc-smgw-han/blob/main/README.en.md#dashboard-card-daily-consumption-history).
+
+- **Monthly totals in ApexCharts:** Home Assistant's monthly statistics (`period: month`) include the last day of the previous month and cannot be shifted: an `offset` only changes where the bar is drawn, not which days it contains. Instead, add up the shifted daily values into months with `group_by`. This needs the ApexCharts Card 2.4.0 or later; only since then is a `group_by` month a calendar month:
+
+  ```yaml
+  graph_span: 3month
+  span:
+    end: month
+  series:
+    - entity: sensor.your_smgw_daily_consumption_total
+      type: column
+      statistics:
+        type: change
+        period: day
+        align: start
+      offset: '+23h'
+      group_by:
+        func: sum
+        duration: 1month
+      show:
+        offset_in_name: false
+  ```
+
+  `span: end: month` makes every bar start on the first of the month; `graph_span` sets how many months the card shows.
+
+- **Cards with a fixed period, e.g. Home Assistant's statistic card:** shift the period by one day, so for November from 2 November up to and including 1 December.
 
 - **Meter reading sensors ("previous day closing")** are barely affected: they show the meter reading at midnight and are only about 15 minutes old when they arrive. If yours were 24 hours behind, you are running a version older than v2.6.0 – please update.
 
