@@ -8,6 +8,7 @@ device page. Up to 3.9.2 that field held the meter number.
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import date, datetime, time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -185,7 +186,22 @@ async def test_meter_number_has_its_own_entity(hass: HomeAssistant):
     assert meter[0].unique_id == "smgw_meter2_meter_number"
     assert meter[0].native_value == "1LGZ0000000001"  # as on the label
     # No entity sets a serial number any more: the coordinator owns it.
-    assert all("serial_number" not in e.device_info for e in added)
+    assert not any(_sets_serial_number(e.device_info) for e in added)
+
+
+def _sets_serial_number(device_info) -> bool:
+    """Whether a device info sets the serial number.
+
+    DeviceInfo is a TypedDict up to HA 2026.11 (the minimum HA still has it)
+    and a dataclass since 2026.12, where `key in device_info` is deprecated:
+    an unset field there holds its default, the Undefined sentinel.
+    """
+    if isinstance(device_info, dict):
+        return "serial_number" in device_info
+    field = next(
+        f for f in dataclasses.fields(device_info) if f.name == "serial_number"
+    )
+    return device_info.serial_number is not field.default
 
 
 async def test_device_lookup_avoids_the_deprecated_registry_call(
