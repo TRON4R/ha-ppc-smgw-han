@@ -260,6 +260,8 @@ Was das praktisch bedeutet:
 
   `span: end: month` lässt jeden Balken am Monatsersten beginnen, `graph_span` legt fest, wie viele Monate die Karte zeigt.
 
+  Fertige Karten aus der Community stehen in Issue 110: [drei Monate im Vergleich](https://github.com/TRON4R/ha-ppc-smgw-han/issues/110#issuecomment-7674268555) und [aktueller Monat mit Monatssumme in der Kopfzeile](https://github.com/TRON4R/ha-ppc-smgw-han/issues/110#issuecomment-7676404290). Sie sind nicht Teil dieser Integration; Fragen dazu stell bitte direkt dort.
+
 - **Karten mit festem Zeitraum, z. B. die Statistik-Karte von Home Assistant:** Verschiebe den Zeitraum um einen Tag, für November also vom 02.11. bis einschließlich 01.12.
 
 - **Zählerstand-Sensoren („Endstand Vortag")** sind davon kaum betroffen: Sie zeigen den Zählerstand von Mitternacht und sind beim Eintreffen nur etwa 15 Minuten alt. Waren sie bei dir 24 Stunden hinterher, nutzt du eine Version vor v2.6.0 – bitte aktualisieren.
