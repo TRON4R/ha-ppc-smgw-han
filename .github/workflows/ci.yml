@@ -28,6 +28,11 @@ jobs:
     #   the earliest one for 2026.3 (there is none for 2026.3.0 itself).
     # - pytest-homeassistant is Home Assistant's own successor (2026.11 on),
     #   left unpinned so that a new Home Assistant release shows up here.
+    #   Its [bluetooth] extra installs habluetooth in the version that Home
+    #   Assistant release pins. The integration does not use Bluetooth, but
+    #   the package patches a habluetooth function before every test; without
+    #   the extra, pip takes the latest habluetooth, and 10.0 no longer has
+    #   that function, so every test failed (December 2026).
     # tests/ha_testing.py imports the helpers from whichever is installed.
     strategy:
       fail-fast: false
@@ -36,7 +41,7 @@ jobs:
           - label: minimum HA 2026.3
             ha-test-package: pytest-homeassistant-custom-component==0.13.317
           - label: current HA
-            ha-test-package: pytest-homeassistant
+            ha-test-package: pytest-homeassistant[bluetooth]
     steps:
       - uses: actions/checkout@v4
 

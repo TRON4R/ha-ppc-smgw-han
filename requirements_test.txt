@@ -4,7 +4,7 @@
 # Home Assistant's test package is NOT listed here: CI adds one per Home
 # Assistant version it tests (see .github/workflows/ci.yml), and it pulls in
 # the matching homeassistant. For a local run against the current Home
-# Assistant, install this file plus `pytest-homeassistant`.
+# Assistant, install this file plus `pytest-homeassistant[bluetooth]`.
 #
 # The integration's own runtime requirements (manifest.json) — importing the
 # package pulls these in, so the test environment needs them too.
