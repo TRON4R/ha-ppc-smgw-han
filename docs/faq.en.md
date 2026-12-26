@@ -260,6 +260,8 @@ What this means in practice:
 
   `span: end: month` makes every bar start on the first of the month; `graph_span` sets how many months the card shows.
 
+  Ready-made cards from the community are in issue 110 (in German): [three months side by side](https://github.com/TRON4R/ha-ppc-smgw-han/issues/110#issuecomment-7674268555) and [current month with the monthly total in the header](https://github.com/TRON4R/ha-ppc-smgw-han/issues/110#issuecomment-7676404290). They are not part of this integration; please ask questions about them there.
+
 - **Cards with a fixed period, e.g. Home Assistant's statistic card:** shift the period by one day, so for November from 2 November up to and including 1 December.
 
 - **Meter reading sensors ("previous day closing")** are barely affected: they show the meter reading at midnight and are only about 15 minutes old when they arrive. If yours were 24 hours behind, you are running a version older than v2.6.0 – please update.
