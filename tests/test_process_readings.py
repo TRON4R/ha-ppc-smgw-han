@@ -230,21 +230,23 @@ def test_export_only_meter_stays_export_only_without_known_import():
     assert daily.daily_export_total == 5.0
 
 
-def test_missing_required_import_reading_raises():
-    # Import present at 00:00 and the tariff switch, but the mandatory
-    # next-day-midnight closing reading is absent. This is an incomplete
-    # day (no usable data), not broken HTML -> SmgwNoDataError.
+def test_missing_closing_reading_keeps_the_zones_before_it():
+    # Import present at 00:00 and the tariff switch, but the next-day-midnight
+    # closing reading is absent and nothing around it allows an interpolation:
+    # only the values that need it are unknown.
     readings = [
         _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_IMPORT, 1000.0),
         _mr(datetime(2026, 5, 15, 5, 0, 1), OBIS_IMPORT, 1002.5),
     ]
-    with pytest.raises(SmgwNoDataError):
-        _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+    daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+    assert daily.zone_totals == {"Go": 2.5, "Standard": None}
+    assert daily.daily_import_total is None
+    assert daily.import_boundaries == [1000.0, 1002.5, None]
 
 
-def test_missing_inner_boundary_raises_and_names_it():
+def test_missing_inner_boundary_affects_only_its_zones(caplog):
     # A Heat-style config where one inner switch reading (12:00) is missing:
-    # the error must name the missing boundary.
+    # the zones touching it stay unknown, and the log names the boundary.
     readings = [
         _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_IMPORT, 1000.0),
         _mr(datetime(2026, 5, 15, 2, 0, 1), OBIS_IMPORT, 1001.0),
@@ -255,9 +257,13 @@ def test_missing_inner_boundary_raises_and_names_it():
         _mr(datetime(2026, 5, 15, 21, 0, 1), OBIS_IMPORT, 1021.0),
         _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_IMPORT, 1028.0),
     ]
-    with pytest.raises(SmgwNoDataError) as ei:
-        _client()._process_readings(date(2026, 5, 15), readings, HEAT_ZONES)
-    assert "12:00" in str(ei.value)
+    with caplog.at_level(logging.WARNING):
+        daily = _client()._process_readings(
+            date(2026, 5, 15), readings, HEAT_ZONES
+        )
+    assert daily.zone_totals == {"Standard": None, "Niedrig": None, "Hoch": 6.0}
+    assert daily.daily_import_total == 28.0
+    assert "Import at 12:00" in caplog.text
 
 
 def test_no_readings_at_all_raises():

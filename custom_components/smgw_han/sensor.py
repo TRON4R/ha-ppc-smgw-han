@@ -23,12 +23,15 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_INTERPOLATED_READINGS,
     CONF_DEVICE_NAME,
     CONF_INSTANCE_ID,
     CONF_METER_ID,
     CONF_TARIFF_ZONES,
     CONF_TARIFF_ZONES_SATURDAY,
     CONF_TARIFF_ZONES_SUNDAY,
+    DATA_INTERPOLATED,
+    DEFAULT_DEVICE_NAME,
     DEFAULT_TARIFF_ZONES,
     DOMAIN,
     SENSOR_DAILY_CONSUMPTION_TOTAL,
@@ -43,8 +46,6 @@ from .const import (
 from .day_rules import zone_slots
 from . import SmgwConfigEntry
 from .coordinator import SmgwCoordinator
-
-DEFAULT_DEVICE_NAME = "PPC SMGW"
 
 # unique_id suffixes of the config-dependent (dynamic) sensors, used to
 # detect entities orphaned by a shrunk zone definition.
@@ -285,6 +286,15 @@ class SmgwSensor(CoordinatorEntity[SmgwCoordinator], SensorEntity):
             except ValueError:
                 return None
         return value
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Name the interpolated readings this value depends on, if any."""
+        interpolated = (self.coordinator.data or {}).get(DATA_INTERPOLATED) or {}
+        times = interpolated.get(self.entity_description.data_key)
+        if not times or self.native_value is None:
+            return None
+        return {ATTR_INTERPOLATED_READINGS: times}
 
     @property
     def last_reset(self) -> datetime | None:

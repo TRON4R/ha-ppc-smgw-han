@@ -47,7 +47,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.util import dt as dt_util
 
-from .aggregation import DailySummary, build_daily_summary
+from .aggregation import DailySummary, build_daily_summary, incomplete_days
 from .cms_parser import parse_cms_readings
 from .const import (
     ATTR_DEVICE_ID,
@@ -761,6 +761,13 @@ async def run_export(
             "firmware": coordinator.firmware_version or "",
             "from": from_str,
             "to": to_str,
+            "incomplete_days": (
+                await hass.async_add_executor_job(
+                    incomplete_days, readings, zones_for, from_dt, to_dt
+                )
+                if do_xlsx
+                else {}
+            ),
             "zones": [
                 (t.strftime("%H:%M"), name)
                 for t, name in zones_for(from_dt.date())

@@ -37,6 +37,7 @@ Zurück zum [README](https://github.com/TRON4R/ha-ppc-smgw-han#readme) · [Engli
 - [S7](#s7) Welche Sensoren gehören ins Energie-Dashboard?
 - [S8](#s8) Ich habe zwei Zähler
 - [S9](#s9) Mein Passwort hat sich geändert oder der Zähler wurde getauscht
+- [S10](#s10) Was bedeutet „fehlender Zählerstand interpoliert"?
 
 **Tarife**
 - [T1](#t1) Mein Tarif hat mehrere Zeitfenster pro Preisstufe
@@ -203,10 +204,10 @@ Die Integration meldet Probleme beim nächtlichen Abruf, statt still alte Werte 
 |---|---|---|
 | **SMGW-Abruf fehlgeschlagen – wird wiederholt** | Der Abruf ist gescheitert. Der Hinweis nennt den Grund und den Schritt, in dem es passiert ist (z. B. keine Verbindung, Timeout bei der Anmeldung, HTTP-Fehlercode des SMGW), darunter die technischen Details. Die Integration versucht es automatisch erneut (nach 15, 30 und 60 Minuten, danach alle 2 Stunden). | Nichts. Der Hinweis verschwindet von selbst, sobald ein Abruf gelingt. |
 | **SMGW-Abruf für einen Tag aufgegeben** | Alle Versuche sind gescheitert, bevor der nächste reguläre Abruf fällig war. Dieser Tag fehlt dauerhaft in den Sensoren. | Den genannten Grund prüfen. Die Werte des Tages lassen sich meist noch über den Export abrufen. |
-| **SMGW-Abruf ergab keine Tageswerte für den …** | Anmeldung und Verbindung funktionieren, aber das Gateway hat für den Tag keine oder nicht alle nötigen Zählerstände – z. B. nach einem Zähler- oder Kontoumbau oder einem Ausfall beim MSB. Hat der Abruf noch nie geklappt, zeichnet das Gateway für den Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. | Im Gateway unter „Zähler" → „Zählerstand" oder mit einem Export prüfen, ob für den Tag überhaupt Werte existieren. Fehlen sie dort auch, liegt es am Gateway bzw. am MSB. |
+| **… keine Tageswerte für den …** | Anmeldung und Verbindung funktionieren, aber das Gateway hat für den Tag keine brauchbaren Zählerstände – z. B. nach einem Zähler- oder Kontoumbau oder einem Ausfall beim MSB. Hat der Abruf noch nie geklappt, zeichnet das Gateway für den Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. | Im Gateway unter „Zähler" → „Zählerstand" oder mit einem Export prüfen, ob für den Tag überhaupt Werte existieren. Fehlen sie dort auch, liegt es am Gateway bzw. am MSB. |
 | **Zähler … im SMGW nicht gefunden** | Der eingerichtete Zähler steht nicht mehr in der Zählerliste des SMGW, meist nach einem Zählertausch. Der Hinweis nennt den bisherigen und den jetzt angebotenen Zähler mit voller Nummer. Bis zum nächsten regulären Abruf versucht es die Integration nicht erneut. | Zeigt das SMGW nur einen Zähler: **Konfigurieren → Einstellungen ändern** ohne Änderung absenden, die Integration übernimmt den neuen Zähler. Zeigt es mehrere: den Eintrag löschen, neu anlegen und den neuen Zähler auswählen. Der Verlauf der Sensoren bleibt in beiden Fällen erhalten. |
 
-Zusätzlich gibt es die Benachrichtigung **„SMGW-Tagesdaten fehlen"**, wenn mehr als zwei Tage in Folge fehlen. Sie bleibt absichtlich stehen, bis du sie wegklickst, damit eine Lücke nicht unbemerkt bleibt.
+Zusätzlich gibt es die Benachrichtigung **„SMGW-Tagesdaten fehlen"**, wenn mehr als zwei Tage in Folge fehlen. Sie bleibt absichtlich stehen, bis du sie wegklickst, damit eine Lücke nicht unbemerkt bleibt. Fehlt nur ein Teil der Zählerstände eines Tages, erscheint eine andere Benachrichtigung, siehe [S10](#s10).
 
 Ändern sich deine Zugangsdaten, erscheint keiner dieser Hinweise – Home Assistant fordert dich dann zur erneuten Anmeldung auf („SMGW erneut authentifizieren").
 
@@ -287,6 +288,24 @@ Wird der zweite Zähler über dasselbe SMGW ausgelesen, erkennt die Integration 
 
 - **Neues Passwort:** Home Assistant fordert dich beim nächsten Abruf selbst zur erneuten Anmeldung auf. Alternativ: **Konfigurieren → Einstellungen ändern**.
 - **Zählertausch:** Zugangsdaten über **Konfigurieren → Einstellungen ändern** aktualisieren. Entitäten und Statistik bleiben erhalten, Details im README unter [Verhalten beim Zählertausch](https://github.com/TRON4R/ha-ppc-smgw-han#verhalten-beim-z%C3%A4hlertausch).
+
+### <a id="s10"></a>S10 · Was bedeutet „fehlender Zählerstand interpoliert"?
+
+Das SMGW speichert alle 15 Minuten einen Zählerstand. Läuft genau in diesem Moment ein Selbsttest oder fällt das SMGW kurz aus, fehlt dieser Zählerstand dauerhaft, auch in der signierten CMS-Datei. Den Selbsttest startet das SMGW von selbst; an zwei untersuchten Geräten lief er alle 28 Tage und dauerte rund zwei Minuten. Verbrauch geht dabei nicht verloren, der Zähler zählt weiter.
+
+Für die Tageswerte braucht die Integration nur die Zählerstände um Mitternacht und an deinen Umschaltzeiten. Fehlt davon einer, kommt es auf die Größe der Lücke an:
+
+| Lücke | Sensoren | Excel-Export |
+|---|---|---|
+| **Höchstens 7 Zählerstände in Folge** | Vollständig. Der fehlende Zählerstand wird aus den Werten davor und danach interpoliert. Die betroffenen Sensoren tragen das Attribut `interpolated_readings`. | Vollständig. Interpolierte Zählerstände sind orange, damit berechnete Werte gelb. |
+| **Mehr als 7 Zählerstände in Folge** | Unvollständig. „Unbekannt" sind nur die Sensoren, die den fehlenden Zählerstand brauchen. | Unvollständig. Unbekannte Werte sind hellrot, das Blatt „Definition" nennt die betroffenen Tage. |
+
+In beiden Fällen bekommst du eine Benachrichtigung mit Uhrzeit und betroffenen Sensoren. Das Blatt „Rohdaten" sowie die CSV- und die CMS-Datei enthalten immer nur, was das SMGW aufgezeichnet hat.
+
+- **Wie genau ist das?** Die Benachrichtigung nennt die größtmögliche Abweichung. Fehlt der Zählerstand einer Umschaltzeit, stimmt der Tagesverbrauch trotzdem genau, nur die Aufteilung auf die Tarifzonen ist geschätzt. Fehlt der von Mitternacht, verschiebt sich höchstens etwas Verbrauch zwischen den beiden Tagen.
+- **Warum gerade 7?** Das [VDE-FNN-Regelwerk zur Ersatzwertbildung](https://www.vde.com/resource/blob/2523598/5d1f86f2eae2ff6e2162257efeff3924/vde-fnn-hinweis-plausibilisierung-messwertverarbeiter-data.pdf) (Dezember 2026, Regel MVE024) erlaubt die Interpolation bis zu dieser Grenze. Es richtet sich an die Stellen, die Messwerte für die Abrechnung aufbereiten; die Integration nimmt es als Maßstab. Für größere Lücken sieht es grobe Schätzungen aus Durchschnittswerten vor, auf die die Integration verzichtet.
+- **War es ein Selbsttest?** Das steht im Log des SMGW als Meldung 10063 (Beginn) und 10064 (Ende). Wie du das Log exportierst, steht in [X4](#x4).
+- **Ausnahme:** In der doppelten Stunde der Umstellung auf Winterzeit wird nicht interpoliert, weil sich ein einzelner Zählerstand keinem der beiden Durchgänge sicher zuordnen lässt.
 
 ---
 

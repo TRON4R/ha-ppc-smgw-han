@@ -253,22 +253,52 @@
   "entity": {
     "sensor": {
       "daily_consumption_total": {
-        "name": "Daily consumption total"
+        "name": "Daily consumption total",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "daily_consumption_zone": {
-        "name": "Daily consumption {zone_name}"
+        "name": "Daily consumption {zone_name}",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "daily_feedin_total": {
-        "name": "Daily feed-in total"
+        "name": "Daily feed-in total",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "meter_consumption_prev_day_close": {
-        "name": "Meter consumption previous day closing"
+        "name": "Meter consumption previous day closing",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "meter_consumption_switch": {
-        "name": "Meter consumption tariff switch {index}"
+        "name": "Meter consumption tariff switch {index}",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "meter_feedin_prev_day_close": {
-        "name": "Meter feed-in previous day closing"
+        "name": "Meter feed-in previous day closing",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolated readings"
+          }
+        }
       },
       "date": {
         "name": "Daily date"
@@ -487,12 +517,66 @@
     },
     "reason_not_logged_in": {
       "message": "Internal error of the integration: a request was about to be sent without a prior login. Please report this as a bug on GitHub."
+    },
+    "gap_count_one": {
+      "message": "1 missing reading"
+    },
+    "gap_count_many": {
+      "message": "{count} missing readings"
+    },
+    "gap_intro_one": {
+      "message": "The **gateway** did not record one reading that is needed. The **sensors** are complete all the same, because it could be interpolated:"
+    },
+    "gap_intro_many": {
+      "message": "The **gateway** did not record {count} readings that are needed. The **sensors** are complete all the same, because they could be interpolated:"
+    },
+    "gap_reading": {
+      "message": "- {time}, {register}: {value} kWh, at most {deviation} kWh off"
+    },
+    "gap_register_import": {
+      "message": "consumption (1.8.0)"
+    },
+    "gap_register_export": {
+      "message": "feed-in (2.8.0)"
+    },
+    "gap_what_all": {
+      "message": "no readings"
+    },
+    "gap_what_register": {
+      "message": "no readings for {register}"
+    },
+    "gap_at": {
+      "message": "at {first}"
+    },
+    "gap_between": {
+      "message": "from {first} to {last}"
+    },
+    "gap_from": {
+      "message": "from {first} on"
+    },
+    "gap_until": {
+      "message": "until {last}"
+    },
+    "gap_all_day": {
+      "message": "all day"
+    },
+    "gap_and": {
+      "message": "{first} and {last}"
+    },
+    "gap_reason_long": {
+      "message": "Nothing is interpolated here: the German VDE FNN rules on substitute values (December 2026) allow that only for up to 7 missing readings in a row. For larger gaps they provide rough estimates from averages, which the integration does not make."
+    },
+    "gap_reason_repeated_hour": {
+      "message": "In the hour that the clock change repeats, a single reading cannot be assigned to one of the two passes with certainty. That is why nothing is interpolated there."
+    },
+    "gap_also_interpolated": {
+      "message": "Also interpolated on this day:\n\n{readings}\n\nCalculated from this: {sensors}."
     }
   },
   "issues": {
     "no_recent_data": {
-      "title": "SMGW fetch returned no daily values for {date}",
-      "description": "The integration could not compute daily values for {date}: the Smart Meter Gateway returned none or not all of the meter readings needed for that day. Login and connection work. Last successful: {last_date}.\n\nIf the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. You can check this in the gateway under \"Zähler\" → \"Zählerstand\" for that day. If it worked before, a meter swap or a change by the metering point operator is often the cause.\n\nExisting sensor values are kept. This notice disappears automatically as soon as a day can be fetched again."
+      "title": "{device}: no daily values for {date}",
+      "description": "The integration could not compute daily values for {date}: the Smart Meter Gateway returned no usable meter readings for that day. Login and connection work. Last successful: {last_date}.\n\nIf the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. You can check this in the gateway under \"Zähler\" → \"Zählerstand\" for that day. If it worked before, a meter swap or a change by the metering point operator is often the cause.\n\nExisting sensor values are kept. This notice disappears automatically as soon as a day can be fetched again."
     },
     "fetch_retrying": {
       "title": "SMGW fetch failed - retrying",
@@ -513,6 +597,14 @@
     "data_gap": {
       "title": "SMGW daily data is missing",
       "description": "No daily values have been recorded since {last_date}: {days} day(s) are missing ({first_missing} to {last_missing}). Home Assistant cannot add them to the sensors retroactively. The readings may still be stored in the gateway, in which case the export service can retrieve them. This notice stays until you dismiss it."
+    },
+    "reading_gap_interpolated": {
+      "title": "{device}: {count} interpolated ({date})",
+      "description": "{intro}\n\n{readings}\n\nCalculated from this: {sensors}.\n\nThis is accepted practice: the German VDE FNN rules on substitute values (December 2026) allow interpolation for up to 7 missing readings in a row.\n\nPossible cause: a self-test (about every 28 days) or another temporary outage of the gateway at exactly the moment the reading was due."
+    },
+    "reading_gap_incomplete": {
+      "title": "{device}: readings missing, sensors incomplete ({date})",
+      "description": "The **gateway** recorded {what} {gaps}. The **sensors** are therefore incomplete.\n\nUnknown: {sensors}.\n\n{reason}"
     }
   }
 }

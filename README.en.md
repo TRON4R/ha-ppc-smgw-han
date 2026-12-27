@@ -179,6 +179,8 @@ When your metering point operator swaps the physical meter in your basement, you
 
 The **device page** shows the gateway's serial number (the SMGW id, e.g. `EPPC**********`) and its firmware. The gateway shows its id on no page of its web interface, only in the signature of its exports. The integration therefore reads it with a short 15-minute export during the first nightly fetch after Home Assistant starts (in the same session, no extra login) and refreshes it with every export. Until then the field stays empty.
 
+**Missing readings:** if the SMGW did not record a reading the sensors need, the integration interpolates it from the readings before and after, provided that no more than 7 readings in a row are missing. A notification names the calculated value, and the sensors concerned carry the attribute `interpolated_readings`. With larger gaps, only the sensors that need the missing reading stay "Unknown". More in the FAQ under [S10](https://github.com/TRON4R/ha-ppc-smgw-han/blob/main/docs/faq.en.md#s10).
+
 
 ## 📤 Data export for user-defined time ranges
 
@@ -195,7 +197,7 @@ Under the hood there are **two actions/services**:
 - **`smgw_han.export_readings`** — custom range via `from_datetime` / `to_datetime`.
 - **`smgw_han.export_period`** — a ready-made **period preset** (`Yesterday`, `Last 7 days`, `Last 30 days`, `Current month`, `Last month`); `from`/`to` incl. the correct day-closing reading are computed automatically.
 
-Both return the same result: a response variable with `readings` + `daily_summary`, and (if file switches are set) `files` with download links. `parts` is the number of requests that returned data, `parts_without_data` the parts at the start for which the SMGW returned no data (see below).
+Both return the same result: a response variable with `readings` + `daily_summary`, and (if file switches are set) `files` with download links. `readings` holds only what the SMGW recorded; interpolated readings are listed in `daily_summary` under `interpolated` of the day concerned. `parts` is the number of requests that returned data, `parts_without_data` the parts at the start for which the SMGW returned no data (see below).
 
 **Long ranges** are fetched in parts of at most three months, with short pauses in between. One SMGW refused a whole-year export in one piece with an error, whereas requests of up to three months worked reliably. The range is cut every three months on the start's day of the month, so a year from 1 January gives exactly the four quarters. Little changes for you:
 
@@ -260,7 +262,7 @@ In **Developer Tools → Actions** both services can be called with any paramete
 | `period` | `export_period` | Ready-made range (dropdown) |
 | `download_cms` | both | Also save the signed **CMS original** (tamper-evident, like the "Exportieren" button in the web interface) |
 | `write_csv` | both | Also save the raw readings as **CSV** (semicolon-separated, Excel-friendly) |
-| `write_xlsx` | both | Also save an **Excel workbook** (raw data, daily end values, tariff zones; the "Definition" sheet names the meter, gateway and firmware) |
+| `write_xlsx` | both | Also save an **Excel workbook** (raw data, daily end values, tariff zones; the "Definition" sheet names the meter, gateway and firmware and says under "Datenstand" (data status) whether readings are missing or were interpolated) |
 
 > **Tip:** "Last month" (in `export_period`) automatically returns the **complete** previous month including the closing meter reading at midnight on the 1st — the value that's easy to miss by hand. With `export_readings`, remember to set `to` to **00:15 of the following day** to include the last day's closing reading.
 

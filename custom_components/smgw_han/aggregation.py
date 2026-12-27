@@ -1,9 +1,10 @@
 """Tolerant per-day aggregation of raw SMGW readings for the export service.
 
-Unlike :func:`smgw_client.SmgwClient._process_readings` (which is strict and
-raises when a required reading is missing for a single target day), this module
+Unlike :func:`smgw_client.SmgwClient._process_readings` (which rejects a target
+day without any usable value or with contradicting readings), this module
 aggregates an arbitrary multi-day range and leaves missing values as ``None``
-so a single incomplete day never aborts the whole export. The daily-end-value
+so a single incomplete day never aborts the whole export. A short gap is
+interpolated exactly like in the nightly fetch. The daily-end-value
 and tariff-zone layout mirrors the standalone ``smgw_tagesendwerte_to_excel``
 script the owner already uses.
 """
@@ -11,15 +12,17 @@ script the owner already uses.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from .const import OBIS_EXPORT, OBIS_IMPORT
 from .smgw_client import (
+    InterpolatedReading,
     MeterReading,
+    MissingReading,
     TariffZones,
-    find_boundary_reading,
-    find_closest_reading,
+    missing_reading,
+    resolve_boundary,
 )
 
 
@@ -32,6 +35,10 @@ class DailySummary:
     register. Consumption splits follow the configured tariff zones: segments
     sharing a zone name are summed into one value; a zone with any missing
     boundary reading is ``None``.
+
+    ``interpolated_import`` and ``interpolated_export`` hold the boundary
+    readings that were interpolated, keyed "start", "HH:MM" (tariff switch) or
+    "end"; ``interpolated_zones`` names the zones calculated from one.
     """
 
     day: date
@@ -44,6 +51,21 @@ class DailySummary:
     zone_consumptions: dict[str, float | None]  # zone name -> kWh (or None)
     consumption_total: float | None
     feedin_total: float | None
+    interpolated_import: dict[str, InterpolatedReading] = field(
+        default_factory=dict
+    )
+    interpolated_export: dict[str, InterpolatedReading] = field(
+        default_factory=dict
+    )
+    interpolated_zones: frozenset[str] = frozenset()
+
+    @property
+    def interpolated(self) -> list[InterpolatedReading]:
+        """Every interpolated reading of the day, import first."""
+        return [
+            *self.interpolated_import.values(),
+            *self.interpolated_export.values(),
+        ]
 
     def to_dict(self) -> dict:
         """Serializable representation for the service response variable."""
@@ -64,6 +86,15 @@ class DailySummary:
             "zones": dict(self.zone_consumptions),
             "consumption_total": self.consumption_total,
             "feedin_total": self.feedin_total,
+            "interpolated": [
+                {
+                    "timestamp": reading.timestamp.isoformat(),
+                    "obis_code": reading.obis_code,
+                    "value": reading.value,
+                    "max_deviation": reading.max_deviation,
+                }
+                for reading in self.interpolated
+            ],
         }
 
 
@@ -151,11 +182,11 @@ def build_daily_summary(
         )
 
         boundary_rs = [
-            find_boundary_reading(import_readings, bt) for bt in boundary_times
+            resolve_boundary(import_readings, bt) for bt in boundary_times
         ]
         boundary_vals = [r.value if r else None for r in boundary_rs]
-        export_start = find_closest_reading(export_readings, boundary_times[0])
-        export_end = find_closest_reading(export_readings, boundary_times[-1])
+        export_start = resolve_boundary(export_readings, boundary_times[0])
+        export_end = resolve_boundary(export_readings, boundary_times[-1])
 
         # Sum segment diffs per zone name; any missing boundary makes the
         # affected zone(s) None while the other zones stay computable.
@@ -182,6 +213,24 @@ def build_daily_summary(
         start_reading = boundary_rs[0] or export_start
         end_reading = boundary_rs[-1] or export_end
 
+        labels = ["start", *(t.strftime("%H:%M") for t, _n in zones[1:]), "end"]
+        interpolated_import = {
+            label: r
+            for label, r in zip(labels, boundary_rs)
+            if isinstance(r, InterpolatedReading)
+        }
+        interpolated_export = {
+            label: r
+            for label, r in (("start", export_start), ("end", export_end))
+            if isinstance(r, InterpolatedReading)
+        }
+        interpolated_zones = frozenset(
+            name
+            for i, (_t, name) in enumerate(zones)
+            if labels[i] in interpolated_import
+            or labels[i + 1] in interpolated_import
+        )
+
         export_start_val = export_start.value if export_start else None
         export_end_val = export_end.value if export_end else None
 
@@ -196,6 +245,9 @@ def build_daily_summary(
             zone_consumptions=zone_consumptions,
             consumption_total=_diff(boundary_vals[0], boundary_vals[-1]),
             feedin_total=_diff(export_start_val, export_end_val),
+            interpolated_import=interpolated_import,
+            interpolated_export=interpolated_export,
+            interpolated_zones=interpolated_zones,
         )
 
         # Only include days that actually have a closing (end) value. The last
@@ -208,3 +260,46 @@ def build_daily_summary(
         day = next_day
 
     return summaries
+
+
+def incomplete_days(
+    readings: list[MeterReading],
+    zones_for: Callable[[date], TariffZones],
+    start: datetime,
+    end: datetime,
+) -> dict[date, dict[str, MissingReading]]:
+    """The days of an export that lack a reading the gateway should have.
+
+    Only boundaries inside the requested range count: a range starting at
+    10:00 has no 00:00 reading for its first day, and nothing is missing.
+    Only registers that occur in the export are looked at. The readings of a
+    day are keyed like :attr:`DailySummary.interpolated_import`, those of the
+    feed-in register with an "export " in front.
+    """
+    registers = {
+        obis: _by_day([r for r in readings if r.obis_code == obis])
+        for obis in (OBIS_IMPORT, OBIS_EXPORT)
+    }
+    result: dict[date, dict[str, MissingReading]] = {}
+    day = start.date()
+    while day <= end.date():
+        opening = datetime(day.year, day.month, day.day, 0, 0, 1)
+        edges = {"start": opening, "end": opening + timedelta(days=1)}
+        switches = {
+            t.strftime("%H:%M"): opening.replace(hour=t.hour, minute=t.minute)
+            for t, _name in zones_for(day)[1:]
+        }
+        for obis, prefix, boundaries in (
+            (OBIS_IMPORT, "", {**edges, **switches}),
+            (OBIS_EXPORT, "export ", edges),
+        ):
+            if not registers[obis]:
+                continue
+            near = _near(registers[obis], day)
+            for label, moment in boundaries.items():
+                if start <= moment <= end and resolve_boundary(near, moment) is None:
+                    result.setdefault(day, {})[prefix + label] = missing_reading(
+                        near, obis, moment
+                    )
+        day += timedelta(days=1)
+    return result

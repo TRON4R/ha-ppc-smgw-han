@@ -249,7 +249,7 @@ def test_definition_names_gateway_and_firmware(tmp_path):
         "Gateway: eppc0000000001    Firmware beim Export: 00950-34900"
     )
     assert lines[5] == ""  # the blank line before the next block stays
-    assert lines[6] == "Tagesendwert"
+    assert lines[6] == "Datenstand"
 
 
 def test_definition_leaves_out_what_is_unknown(tmp_path):
@@ -257,7 +257,7 @@ def test_definition_leaves_out_what_is_unknown(tmp_path):
         tmp_path, gateway_id="eppc0000000001", firmware=""
     )
     lines = _definition(tmp_path)
-    # Neither known: the layout is the one from before 3.9.2.
+    # Neither known: no line and no gap in its place.
     assert lines[4] == ""
-    assert lines[5] == "Tagesendwert"
+    assert lines[5] == "Datenstand"
     assert not any("Gateway" in line or "Firmware" in line for line in lines)

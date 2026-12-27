@@ -23,7 +23,6 @@ from custom_components.smgw_han.export_files import write_readings_csv, write_xl
 from custom_components.smgw_han.smgw_client import (
     MeterReading,
     SmgwClient,
-    SmgwNoDataError,
     find_boundary_reading,
     find_closest_reading,
     utc_instant,
@@ -196,12 +195,20 @@ def test_nightly_html_table_resolves_the_repeated_hour(autumn):
     assert daily.zone_totals == pytest.approx(HEAT_AUTUMN, abs=1e-4)
 
 
-def test_nightly_rejects_the_day_when_one_pass_is_missing(autumn):
-    # One 02:00 reading cannot be assigned to a pass: no guessed zone split.
-    with pytest.raises(SmgwNoDataError, match="Import at 02:00 on 2025-10-26"):
-        _client()._process_readings(
-            AUTUMN, _without_first_pass_0200(autumn), HEAT_ZONES
-        )
+def test_nightly_leaves_the_affected_zones_empty_when_one_pass_is_missing(autumn):
+    # One 02:00 reading cannot be assigned to a pass: no guessed zone split,
+    # and no interpolated one either.
+    daily = _client()._process_readings(
+        AUTUMN, _without_first_pass_0200(autumn), HEAT_ZONES
+    )
+    assert daily.interpolated == []
+    (missing,) = daily.missing
+    assert missing.timestamp == datetime(2025, 10, 26, 2, 0, 1)
+    assert missing.in_repeated_hour
+    assert daily.zone_totals["Standard"] is None
+    assert daily.zone_totals["Niedrig"] is None
+    assert daily.zone_totals["Hoch"] == pytest.approx(HEAT_AUTUMN["Hoch"], abs=1e-4)
+    assert daily.daily_import_total == pytest.approx(68.476, abs=1e-4)
 
 
 def test_export_leaves_the_affected_zones_empty_when_one_pass_is_missing(autumn):

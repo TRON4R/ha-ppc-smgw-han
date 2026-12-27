@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
@@ -15,6 +16,7 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_INSTANCE_ID,
@@ -27,6 +29,7 @@ from .const import (
     DEFAULT_TARIFF_SWITCH_HOUR,
     DEFAULT_TARIFF_SWITCH_MINUTE,
     DOMAIN,
+    READING_GAP_CLEANUP_DAYS,
     ZONE_NAME,
     ZONE_TIME,
 )
@@ -36,6 +39,7 @@ from .coordinator import (
     fetch_issue_id,
     meter_issue_id,
     no_data_issue_id,
+    reading_gap_notification_id,
 )
 from .downloads import async_register_export_view, async_remove_legacy_www_exports
 from .services import async_setup_services
@@ -209,6 +213,16 @@ async def async_remove_entry(
     persistent_notification.async_dismiss(
         hass, data_gap_notification_id(entry.entry_id)
     )
+    # The notices about missing readings carry their day in the id; one that
+    # is still open from the last days goes with the entry.
+    today = dt_util.now().date()
+    for days in range(READING_GAP_CLEANUP_DAYS + 1):
+        persistent_notification.async_dismiss(
+            hass,
+            reading_gap_notification_id(
+                entry.entry_id, today - timedelta(days=days)
+            ),
+        )
 
 
 async def async_unload_entry(

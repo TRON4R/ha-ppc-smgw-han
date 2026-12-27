@@ -27,6 +27,21 @@ _LOGGER = logging.getLogger(__name__)
 # (meter swap/reset, mis-attributed reading) and rejects the whole day.
 NEGATIVE_TOLERANCE_KWH = 0.001
 
+# The gateway loses the reading of a quarter hour that falls into its self-test,
+# which it starts by itself every 28 days (about two minutes, with a restart).
+# Such a reading is interpolated from its neighbours as long as no more than
+# this many readings are missing in a row: rule MVE024 of the VDE FNN guideline
+# on substitute values (supplement to VDE-AR-N 4400, version 1.0, Dec 2026).
+READING_GRID = timedelta(minutes=15)
+INTERPOLATION_MAX_MISSING = 7
+# The widest distance between two neighbours that may still be bridged (2 h).
+INTERPOLATION_SPAN = (INTERPOLATION_MAX_MISSING + 1) * READING_GRID
+QUALITY_INTERPOLATED = "interpolated"
+# Not usable as a neighbour: a reading the gateway itself calls invalid, and
+# the placeholder that only repeats the previous value (measured: unchanged in
+# every case of 2026).
+_UNUSABLE_NEIGHBOUR = frozenset({"invalid", "not_present"})
+
 # Consumer-log export (action=exportLogData). The gateway refuses a range with
 # more entries than this and names the count instead of sending a file: "Die
 # Abfrage liefert 1260 Datensätze zurück. Es sind nur 1000 erlaubt." (PPC
@@ -153,6 +168,15 @@ class SmgwNoDataError(SmgwClientError):
     date — e.g. a frozen meter after an account/meter swap, or a fresh install for
     a date the gateway never recorded. The coordinator turns this into a
     self-healing HA repair issue instead of an auth/connection failure."""
+
+
+class SmgwDayNotClosedError(SmgwNoDataError):
+    """The day's closing reading is missing and nothing follows it yet.
+
+    Right after midnight the reading that would allow an interpolation may
+    simply not exist yet. The coordinator asks again a little later instead of
+    publishing a day without its end.
+    """
 
 
 class SmgwParseError(SmgwClientError):
@@ -398,6 +422,44 @@ class MeterReading:
 
 
 @dataclass
+class InterpolatedReading(MeterReading):
+    """A missing reading, calculated from the two readings around the gap."""
+
+    before: MeterReading
+    after: MeterReading
+
+    @property
+    def max_deviation(self) -> float:
+        """How far the true reading can be away at most, in kWh.
+
+        The register never runs backwards, so the true reading lies between
+        the two neighbours.
+        """
+        return round(
+            max(self.value - self.before.value, self.after.value - self.value), 4
+        )
+
+
+@dataclass(frozen=True)
+class MissingReading:
+    """A boundary reading the gateway lacks and that cannot be interpolated.
+
+    ``first`` and ``last`` are the first and last quarter hour of the gap;
+    ``None`` where the readings at hand do not show its end.
+    """
+
+    obis_code: str
+    timestamp: datetime
+    first: datetime | None
+    last: datetime | None
+
+    @property
+    def in_repeated_hour(self) -> bool:
+        """Whether it falls into the hour the autumn clock change repeats."""
+        return _is_repeated(self.timestamp)
+
+
+@dataclass
 class SmgwDeviceInfo:
     """Device information parsed from the SMGW."""
 
@@ -434,17 +496,43 @@ class DailyData:
     The three feed-in (2.8.0) values are ``None`` when the meter does record
     feed-in but a reading the value depends on is missing: that day's
     feed-in is unknown, not zero. A meter without any 2.8.0 reading has
-    0.0 throughout.
+    0.0 throughout. The import values follow the same rule: a boundary that
+    is missing and cannot be interpolated is ``None``, and so is every value
+    that depends on it.
+
+    ``interpolated_import`` (index into ``import_boundaries``) and
+    ``interpolated_export`` (0 = opening, 1 = closing midnight) name the
+    boundaries that were interpolated, ``interpolated_zones`` the readings each
+    zone total owes to that. ``missing`` lists the boundaries left without a
+    value.
     """
 
     date: date
-    import_boundaries: list[float]
+    import_boundaries: list[float | None]
     export_midnight: float | None
     export_next_midnight: float | None
-    zone_totals: dict[str, float]
-    daily_import_total: float
+    zone_totals: dict[str, float | None]
+    daily_import_total: float | None
     daily_export_total: float | None
     raw_readings: list[MeterReading] = field(default_factory=list)
+    interpolated_import: dict[int, InterpolatedReading] = field(
+        default_factory=dict
+    )
+    interpolated_export: dict[int, InterpolatedReading] = field(
+        default_factory=dict
+    )
+    interpolated_zones: dict[str, list[InterpolatedReading]] = field(
+        default_factory=dict
+    )
+    missing: list[MissingReading] = field(default_factory=list)
+
+    @property
+    def interpolated(self) -> list[InterpolatedReading]:
+        """Every interpolated reading of the day, import first."""
+        return [
+            *(r for _i, r in sorted(self.interpolated_import.items())),
+            *(r for _i, r in sorted(self.interpolated_export.items())),
+        ]
 
 
 def find_closest_reading(
@@ -488,6 +576,21 @@ def _is_nonexistent(local: datetime) -> bool:
     """True if the naive wall-clock time was skipped by the spring change."""
     aware = local.replace(tzinfo=_LEGAL_TZ)
     return aware.astimezone(UTC).astimezone(_LEGAL_TZ).replace(tzinfo=None) != local
+
+
+def _first_existing(local: datetime) -> datetime:
+    """``local`` itself, or the first grid time after the spring gap."""
+    probe = local
+    for _ in range(8):  # the German gap is one hour, i.e. four grid steps
+        if not _is_nonexistent(probe):
+            break
+        probe += READING_GRID
+    return probe
+
+
+def _local_now() -> datetime:
+    """The current wall-clock time in German legal time (naive)."""
+    return datetime.now(_LEGAL_TZ).replace(tzinfo=None)
 
 
 def _is_repeated(local: datetime) -> bool:
@@ -563,11 +666,7 @@ def find_boundary_reading(
       the export leaves the affected zones empty - never a guessed value.
       Complete data always has both passes, so this needs a gap in the data.
     """
-    probe = target_dt
-    for _ in range(8):  # the German gap is one hour, i.e. four grid steps
-        if not _is_nonexistent(probe):
-            break
-        probe += timedelta(minutes=15)
+    probe = _first_existing(target_dt)
     if probe != target_dt:
         return find_closest_reading(meter_readings, probe, tolerance_minutes)
 
@@ -589,6 +688,100 @@ def find_boundary_reading(
         )
         return None
     return min(candidates, key=lambda r: r.value)
+
+
+def interpolate_reading(
+    meter_readings: list[MeterReading], target_dt: datetime
+) -> InterpolatedReading | None:
+    """Calculate a missing reading from the readings around the gap.
+
+    Linear in time between the last reading before and the first one after
+    ``target_dt``. ``meter_readings`` must hold a single register. Returns
+    ``None`` if there is no neighbour on one side, if more than
+    :data:`INTERPOLATION_MAX_MISSING` readings are missing in a row, or if the
+    register runs backwards across the gap (meter swap).
+
+    The repeated autumn hour stays out of it, as a target and as a neighbour:
+    a reading from the HTML table does not tell which pass it belongs to (see
+    :func:`find_boundary_reading`), so its real moment is unknown.
+    """
+    target_dt = _first_existing(target_dt)
+    if _is_repeated(target_dt):
+        return None
+    target = utc_instant(target_dt)
+    # An hour on top of the span covers the clock change; the exact check
+    # below works on real time.
+    reach = INTERPOLATION_SPAN + timedelta(hours=1)
+    before: tuple[datetime, MeterReading] | None = None
+    after: tuple[datetime, MeterReading] | None = None
+    for reading in meter_readings:
+        if (
+            abs(reading.timestamp - target_dt) > reach
+            or reading.quality in _UNUSABLE_NEIGHBOUR
+            or _is_repeated(reading.timestamp)
+        ):
+            continue
+        moment = utc_instant(reading.timestamp)
+        if moment <= target:
+            if before is None or moment > before[0]:
+                before = (moment, reading)
+        elif after is None or moment < after[0]:
+            after = (moment, reading)
+    if before is None or after is None:
+        return None
+    if round((after[0] - before[0]) / READING_GRID) - 1 > INTERPOLATION_MAX_MISSING:
+        return None
+    rise = after[1].value - before[1].value
+    if rise <= -NEGATIVE_TOLERANCE_KWH:
+        return None
+    share = (target - before[0]) / (after[0] - before[0])
+    return InterpolatedReading(
+        timestamp=target_dt,
+        obis_code=before[1].obis_code,
+        value=round(before[1].value + max(rise, 0.0) * share, 4),
+        unit=before[1].unit,
+        quality=QUALITY_INTERPOLATED,
+        before=before[1],
+        after=after[1],
+    )
+
+
+def missing_reading(
+    meter_readings: list[MeterReading], obis_code: str, target_dt: datetime
+) -> MissingReading:
+    """Describe the gap around a boundary that has no value.
+
+    ``meter_readings`` must hold a single register. In the repeated autumn
+    hour the boundary stands for itself: its neighbours are there, only the
+    pass they belong to is unknown.
+    """
+    if _is_repeated(target_dt):
+        return MissingReading(obis_code, target_dt, target_dt, target_dt)
+    known = [
+        r.timestamp for r in meter_readings if r.quality not in _UNUSABLE_NEIGHBOUR
+    ]
+    before = max((ts for ts in known if ts < target_dt), default=None)
+    after = min((ts for ts in known if ts > target_dt), default=None)
+    return MissingReading(
+        obis_code,
+        target_dt,
+        before + READING_GRID if before is not None else None,
+        after - READING_GRID if after is not None else None,
+    )
+
+
+def resolve_boundary(
+    meter_readings: list[MeterReading], target_dt: datetime
+) -> MeterReading | None:
+    """The reading at a boundary: measured, else interpolated, else ``None``.
+
+    ``meter_readings`` must hold a single register. Shared by the nightly
+    fetch and the export, so both show the same value for a gap.
+    """
+    reading = find_boundary_reading(meter_readings, target_dt)
+    if reading is not None:
+        return reading
+    return interpolate_reading(meter_readings, target_dt)
 
 
 class SmgwClient:
@@ -1234,6 +1427,11 @@ class SmgwClient:
                     f"No meter readings found for {target_date}"
                 )
 
+            all_readings += await self._fetch_midnight_neighbours(
+                mid, target_date, all_readings
+            )
+            self._check_day_closed(target_date, all_readings)
+
             daily_data = self._process_readings(
                 target_date, all_readings, zones, known_registers
             )
@@ -1243,6 +1441,96 @@ class SmgwClient:
 
         finally:
             await self._logout()
+
+    async def _fetch_midnight_neighbours(
+        self, mid: str, target_date: date, readings: list[MeterReading]
+    ) -> list[MeterReading]:
+        """The readings beyond a missing midnight, to interpolate it from.
+
+        The daily request covers 00:00 to 00:15 of the next day, so a missing
+        midnight reading has a neighbour on one side only. This asks for the
+        other side, and only then: an ordinary day costs no extra request. A
+        failure is logged and leaves that boundary without a value, it never
+        costs the rest of the day.
+        """
+        opening = datetime.combine(target_date, time(0, 0, 1))
+        closing = opening + timedelta(days=1)
+        ranges: list[tuple[datetime, datetime]] = []
+        for boundary, sign in ((opening, 1), (closing, -1)):
+            for obis in (OBIS_IMPORT, OBIS_EXPORT):
+                own = [r for r in readings if r.obis_code == obis]
+                if find_closest_reading(own, boundary) is not None or not any(
+                    timedelta(0) < sign * (r.timestamp - boundary)
+                    < INTERPOLATION_SPAN
+                    for r in own
+                ):
+                    continue
+                if boundary is opening:
+                    ranges.append(
+                        (
+                            boundary.replace(second=0) - INTERPOLATION_SPAN,
+                            boundary.replace(second=0),
+                        )
+                    )
+                else:
+                    start = boundary.replace(second=0) + READING_GRID
+                    # 01:59:59, because 02:00 does not exist on the spring
+                    # change day; the last useful neighbour is at 01:45.
+                    end = min(
+                        _local_now().replace(microsecond=0),
+                        boundary + INTERPOLATION_SPAN - timedelta(seconds=2),
+                    )
+                    if end > start:
+                        ranges.append((start, end))
+                break
+
+        found: list[MeterReading] = []
+        for start, end in ranges:
+            _LOGGER.debug(
+                "Midnight reading missing, fetching its neighbours %s .. %s",
+                start, end,
+            )
+            try:
+                page = await self._post(
+                    {
+                        "action": "showMeterValues",
+                        "mid": mid,
+                        "from": start.strftime("%Y-%m-%d %H:%M:%S"),
+                        "to": end.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                )
+                found += self._parse_meter_values_table(page)
+            except SmgwClientError as err:
+                _LOGGER.warning(
+                    "Could not fetch the readings %s .. %s around a missing "
+                    "midnight reading: %s",
+                    start, end, err,
+                )
+        return found
+
+    @staticmethod
+    def _check_day_closed(
+        target_date: date, readings: list[MeterReading]
+    ) -> None:
+        """Raise if the closing reading may still become available.
+
+        That is the case while it is missing, no later reading exists either,
+        and midnight is less than the interpolation span ago.
+        """
+        closing = datetime.combine(target_date, time(0, 0, 1)) + timedelta(days=1)
+        if _local_now() >= closing + INTERPOLATION_SPAN:
+            return
+        for obis in (OBIS_IMPORT, OBIS_EXPORT):
+            own = [r for r in readings if r.obis_code == obis]
+            if (
+                own
+                and resolve_boundary(own, closing) is None
+                and not any(r.timestamp > closing for r in own)
+            ):
+                raise SmgwDayNotClosedError(
+                    f"The closing reading ({obis}) for {target_date} is missing "
+                    f"and no later reading is available yet"
+                )
 
     async def async_download_cms(
         self,
@@ -1477,6 +1765,11 @@ class SmgwClient:
         +/- 7 minutes to match the 15-minute grid. Segments sharing a zone
         name are summed into one zone total.
 
+        A boundary without a reading is interpolated from its neighbours (see
+        :func:`interpolate_reading`). If that is not possible either, only the
+        values that depend on it are ``None``; the day is rejected only when
+        nothing usable is left or the readings contradict each other.
+
         ``known_registers`` holds the OBIS codes this meter has delivered on
         earlier days. A register without a single reading on the target day
         then counts as a gap in the gateway's data instead of a meter that
@@ -1504,10 +1797,30 @@ class SmgwClient:
         # Resolve each boundary reading (the full MeterReading, so we keep the
         # gateway's validity flag alongside the value).
         import_rs = [
-            find_boundary_reading(import_readings, bt) for bt in boundary_times
+            resolve_boundary(import_readings, bt) for bt in boundary_times
         ]
-        export_a_r = find_closest_reading(export_readings, boundary_times[0])
-        export_c_r = find_closest_reading(export_readings, boundary_times[-1])
+        export_a_r = resolve_boundary(export_readings, boundary_times[0])
+        export_c_r = resolve_boundary(export_readings, boundary_times[-1])
+
+        interpolated_import = {
+            i: r
+            for i, r in enumerate(import_rs)
+            if isinstance(r, InterpolatedReading)
+        }
+        interpolated_export = {
+            i: r
+            for i, r in enumerate((export_a_r, export_c_r))
+            if isinstance(r, InterpolatedReading)
+        }
+        for r in (*interpolated_import.values(), *interpolated_export.values()):
+            _LOGGER.warning(
+                "No reading of %s at %s; interpolated %.4f kWh from %s "
+                "(%.4f) and %s (%.4f), at most %.4f kWh off",
+                r.obis_code, r.timestamp, r.value,
+                r.before.timestamp, r.before.value,
+                r.after.timestamp, r.after.value, r.max_deviation,
+            )
+        missing: list[MissingReading] = []
 
         export_a = export_a_r.value if export_a_r is not None else None
         export_c = export_c_r.value if export_c_r is not None else None
@@ -1546,27 +1859,44 @@ class SmgwClient:
             )
 
         if import_readings:
-            # Meter has 1.8.0 data (consumption or bidirectional). Every
-            # boundary timestamp (00:00 start, each tariff switch, 00:00 next
-            # day) is mandatory — missing one indicates a real data problem,
-            # not just a meter without import capability.
-            missing = [
-                f"Import at {bt:%H:%M} on {bt.date()}"
+            # Meter has 1.8.0 data (consumption or bidirectional). A boundary
+            # that is neither measured nor interpolated leaves the values
+            # depending on it unknown.
+            import_boundaries = [
+                r.value if r is not None else None for r in import_rs
+            ]
+            missing += [
+                missing_reading(import_readings, OBIS_IMPORT, bt)
                 for bt, r in zip(boundary_times, import_rs)
                 if r is None
             ]
             if missing:
-                all_timestamps = sorted(
-                    set(r.timestamp for r in import_readings + export_readings)
+                names = ", ".join(
+                    f"Import at {m.timestamp:%H:%M} on {m.timestamp.date()}"
+                    for m in missing
                 )
-                # Readings exist but not at the required target timestamps:
-                # an incomplete day, not broken HTML. Treat as "no usable data"
-                # (self-healing repair issue), not a hard parse failure.
-                raise SmgwNoDataError(
-                    f"Missing required meter readings: {', '.join(missing)}. "
-                    f"Available timestamps: {all_timestamps}"
+                # Usable is a day with a complete segment, a total or at
+                # least its closing reading.
+                if import_boundaries[-1] is None and not any(
+                    a is not None and b is not None
+                    for a, b in zip(import_boundaries, import_boundaries[1:])
+                ):
+                    all_timestamps = sorted(
+                        set(r.timestamp for r in import_readings + export_readings)
+                    )
+                    # Readings exist but not at the required target timestamps:
+                    # an incomplete day, not broken HTML. Treat as "no usable
+                    # data" (self-healing repair issue), not a parse failure.
+                    raise SmgwNoDataError(
+                        f"Missing required meter readings: {names}. "
+                        f"Available timestamps: {all_timestamps}"
+                    )
+                _LOGGER.warning(
+                    "Missing meter readings for %s that cannot be "
+                    "interpolated: %s — the values that depend on them stay "
+                    "unknown",
+                    target_date, names,
                 )
-            import_boundaries = [r.value for r in import_rs]
         elif OBIS_IMPORT in known_registers:
             # This meter has delivered consumption (1.8.0) before, so a day
             # without any is a gap, not an export-only meter. Publishing 0
@@ -1611,6 +1941,10 @@ class SmgwClient:
                 "consumption values are not affected",
                 target_date,
             )
+            missing += [
+                missing_reading([], OBIS_EXPORT, bt)
+                for bt in (boundary_times[0], boundary_times[-1])
+            ]
         elif not export_readings:
             _LOGGER.info(
                 "No export (2.8.0) readings found for %s — "
@@ -1620,6 +1954,14 @@ class SmgwClient:
             export_a = 0.0
             export_c = 0.0
         elif export_a is None or export_c is None:
+            missing += [
+                missing_reading(export_readings, OBIS_EXPORT, bt)
+                for bt, value in (
+                    (boundary_times[0], export_a),
+                    (boundary_times[-1], export_c),
+                )
+                if value is None
+            ]
             missing_export = [
                 f"Export 00:00 on {day}"
                 for day, value in ((target_date, export_a), (next_day, export_c))
@@ -1637,9 +1979,20 @@ class SmgwClient:
         # Every single segment must be non-negative on a cumulative register —
         # checked BEFORE summing, because grouping could otherwise mask an
         # impossible negative window behind positive windows of the same zone.
-        zone_totals: dict[str, float] = {}
+        # A segment with an unknown end leaves its zone unknown.
+        zone_totals: dict[str, float | None] = {}
+        interpolated_zones: dict[str, list[InterpolatedReading]] = {}
         for i, (start, name) in enumerate(zones):
-            diff = import_boundaries[i + 1] - import_boundaries[i]
+            for index in (i, i + 1):
+                source = interpolated_import.get(index)
+                sources = interpolated_zones.setdefault(name, [])
+                if source is not None and source not in sources:
+                    sources.append(source)
+            opening, closing = import_boundaries[i], import_boundaries[i + 1]
+            if opening is None or closing is None:
+                zone_totals[name] = None
+                continue
+            diff = closing - opening
             if -NEGATIVE_TOLERANCE_KWH < diff < 0.0:
                 diff = 0.0  # rounding artifact on 4-decimal register values
             elif diff < 0.0:
@@ -1654,11 +2007,27 @@ class SmgwClient:
                     f"— meter readings are inconsistent (e.g. meter swap or "
                     f"register reset); keeping previous state"
                 )
-            zone_totals[name] = zone_totals.get(name, 0.0) + diff
-        zone_totals = {name: round(val, 4) for name, val in zone_totals.items()}
+            so_far = zone_totals.get(name, 0.0)
+            zone_totals[name] = None if so_far is None else so_far + diff
+        zone_totals = {
+            name: None if val is None else round(val, 4)
+            for name, val in zone_totals.items()
+        }
 
-        daily_import_total = round(
-            import_boundaries[-1] - import_boundaries[0], 4
+        # The same check across a boundary without a value.
+        known = [value for value in import_boundaries if value is not None]
+        if any(b - a <= -NEGATIVE_TOLERANCE_KWH for a, b in zip(known, known[1:])):
+            raise SmgwNoDataError(
+                f"Import readings run backwards on {target_date} — meter "
+                f"readings are inconsistent (e.g. meter swap or register "
+                f"reset); keeping previous state"
+            )
+
+        first, last = import_boundaries[0], import_boundaries[-1]
+        daily_import_total = (
+            round(last - first, 4)
+            if first is not None and last is not None
+            else None
         )
         daily_export_total = (
             round(export_c - export_a, 4)
@@ -1703,13 +2072,14 @@ class SmgwClient:
 
         # Reconciliation: the zone totals telescope to the daily total by
         # construction; a larger gap can only come from rounding gone wrong.
-        zone_sum = round(sum(zone_totals.values()), 4)
-        if abs(zone_sum - daily_import_total) > 0.01:
-            _LOGGER.warning(
-                "Zone totals (%.4f kWh) do not add up to the daily total "
-                "(%.4f kWh) for %s",
-                zone_sum, daily_import_total, target_date,
-            )
+        if daily_import_total is not None and None not in zone_totals.values():
+            zone_sum = round(sum(zone_totals.values()), 4)
+            if abs(zone_sum - daily_import_total) > 0.01:
+                _LOGGER.warning(
+                    "Zone totals (%.4f kWh) do not add up to the daily total "
+                    "(%.4f kWh) for %s",
+                    zone_sum, daily_import_total, target_date,
+                )
 
         return DailyData(
             date=target_date,
@@ -1720,4 +2090,12 @@ class SmgwClient:
             daily_import_total=daily_import_total,
             daily_export_total=daily_export_total,
             raw_readings=readings,
+            interpolated_import=interpolated_import,
+            interpolated_export=interpolated_export,
+            interpolated_zones={
+                name: sources
+                for name, sources in interpolated_zones.items()
+                if sources
+            },
+            missing=missing,
         )

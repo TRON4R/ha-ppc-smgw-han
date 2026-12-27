@@ -1066,9 +1066,8 @@ async def test_remove_entry_dismisses_the_gap_notification(
     ) as pn:
         await async_remove_entry(hass, entry)
 
-    assert pn.async_dismiss.call_args.args[1] == data_gap_notification_id(
-        entry.entry_id
-    )
+    dismissed = [call.args[1] for call in pn.async_dismiss.call_args_list]
+    assert data_gap_notification_id(entry.entry_id) in dismissed
 
 
 async def test_startup_failure_starts_the_retry_chain(
