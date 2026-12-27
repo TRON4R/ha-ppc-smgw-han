@@ -60,6 +60,7 @@ ZONE_NAME = "name"
 # Defaults
 DEFAULT_URL = "https://192.168.100.100/cgi-bin/hanservice.cgi"
 DEFAULT_UPDATE_TIME = "00:15:00"
+DEFAULT_DEVICE_NAME = "PPC SMGW"
 DEFAULT_TARIFF_SWITCH_HOUR = 5
 DEFAULT_TARIFF_SWITCH_MINUTE = 0
 # Two-zone default equivalent to the historical Octopus-Go setup. The zone
@@ -206,6 +207,21 @@ EXC_SETUP_FETCH_FAILED = "setup_fetch_failed"
 # permanent data loss, so this one stays until the user dismisses it.
 NOTIFY_DATA_GAP = "data_gap"
 
+# Persistent notification for a day with missing quarter-hour readings: which
+# ones were interpolated, which values stay unknown. Like the staleness notice
+# it stays until the user dismisses it - the day keeps its estimated value, and
+# neither the sensor history nor the statistics can mark it as one.
+NOTIFY_READING_GAP = "reading_gap"
+# Its two texts: every gap bridged, or some values left unknown.
+TEXT_GAP_INTERPOLATED = "reading_gap_interpolated"
+TEXT_GAP_INCOMPLETE = "reading_gap_incomplete"
+# How many days back the notices of a removed entry are taken down.
+READING_GAP_CLEANUP_DAYS = 14
+
+# Wait between two attempts while the day's closing reading is still missing
+# and nothing follows it yet (minutes; one step of the gateway's grid).
+CLOSING_WAIT_MINUTES = 15
+
 # Missed days before the staleness notification fires. NOT 1: after a normal
 # nightly run the last successful day IS yesterday, and the single-missed-day
 # case is already covered by ISSUE_FETCH_FAILED at the moment the retry chain
@@ -240,6 +256,12 @@ SENSOR_DAILY_FEEDIN_TOTAL = "daily_feedin_total"
 SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE = "meter_consumption_prev_day_close"
 SENSOR_METER_FEEDIN_PREV_DAY_CLOSE = "meter_feedin_prev_day_close"
 SENSOR_DATE = "date"
+
+# coordinator.data key: sensor key -> times of the interpolated readings its
+# value depends on ("2026-12-26 17:00"). Absent on a day without any.
+DATA_INTERPOLATED = "_interpolated"
+# State attribute the sensors show those times under.
+ATTR_INTERPOLATED_READINGS = "interpolated_readings"
 
 
 # Zone names that only occur on Saturday or Sunday are numbered from here on, so

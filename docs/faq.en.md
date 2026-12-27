@@ -37,6 +37,7 @@ Back to the [README](https://github.com/TRON4R/ha-ppc-smgw-han/blob/main/README.
 - [S7](#s7) Which sensors belong in the Energy dashboard?
 - [S8](#s8) I have two meters
 - [S9](#s9) My password changed or my meter was replaced
+- [S10](#s10) What does "missing reading interpolated" mean?
 
 **Tariffs**
 - [T1](#t1) My tariff has several time windows per price level
@@ -203,10 +204,10 @@ The integration reports problems with the nightly fetch instead of silently keep
 |---|---|---|
 | **SMGW fetch failed - retrying** | The fetch failed. The notice names the reason and the step in which it happened (e.g. no connection, a timeout during login, the SMGW's HTTP error code), with the technical details below. The integration retries automatically (after 15, 30 and 60 minutes, then every 2 hours). | Nothing. The notice disappears by itself as soon as a fetch succeeds. |
 | **SMGW fetch gave up for one day** | All attempts failed before the next regular fetch was due. This day is permanently missing from the sensors. | Check the reason given. The day's values can usually still be retrieved via the export. |
-| **SMGW fetch returned no daily values for …** | Login and connection work, but the gateway has none or not all of the meter readings needed for the day – e.g. after a meter or account change or an outage at the metering point operator. If the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. | Check in the gateway under "Zähler" → "Zählerstand", or with an export, whether values exist for that day at all. If they are missing there too, the cause lies with the gateway or the operator. |
+| **… no daily values for …** | Login and connection work, but the gateway has no usable meter readings for the day – e.g. after a meter or account change or an outage at the metering point operator. If the fetch has never worked, the gateway probably does not record quarter-hourly values for this meter, or the wrong meter is selected. | Check in the gateway under "Zähler" → "Zählerstand", or with an export, whether values exist for that day at all. If they are missing there too, the cause lies with the gateway or the operator. |
 | **Meter … not found in the SMGW** | The configured meter is no longer in the SMGW's meter list, usually after a meter replacement. The notice names the previous meter and the one now offered, with their full numbers. The integration does not try again before the next regular fetch. | If the SMGW shows a single meter: submit **Configure → Change settings** unchanged, and the integration takes over the new meter. If it shows several: delete the entry, add it again and select the new meter. The sensors' history is kept either way. |
 
-In addition, the notification **"SMGW daily data is missing"** appears when more than two days in a row are missing. It deliberately stays until you dismiss it, so a gap doesn't go unnoticed.
+In addition, the notification **"SMGW daily data is missing"** appears when more than two days in a row are missing. It deliberately stays until you dismiss it, so a gap doesn't go unnoticed. If only some of a day's readings are missing, a different notification appears, see [S10](#s10).
 
 If your credentials change, none of these notices appears – Home Assistant asks you to log in again instead ("Re-authenticate SMGW").
 
@@ -287,6 +288,24 @@ If the second meter is read via the same SMGW, the integration detects this when
 
 - **New password:** Home Assistant asks you to log in again by itself at the next fetch. Alternatively: **Configure → Change settings**.
 - **Meter replacement:** update the credentials via **Configure → Change settings**. Entities and statistics are kept; details in the README under [Behaviour on meter replacement](https://github.com/TRON4R/ha-ppc-smgw-han/blob/main/README.en.md#behaviour-on-meter-replacement).
+
+### <a id="s10"></a>S10 · What does "missing reading interpolated" mean?
+
+The SMGW stores a meter reading every 15 minutes. If a self-test is running at exactly that moment, or the SMGW is briefly down, this reading is missing for good, also in the signed CMS file. The SMGW starts the self-test by itself; on two devices examined it ran every 28 days and took about two minutes. No consumption is lost, the meter keeps counting.
+
+For the daily values, the integration only needs the readings at midnight and at your switch times. If one of them is missing, the size of the gap decides:
+
+| Gap | Sensors | Excel export |
+|---|---|---|
+| **At most 7 readings in a row** | Complete. The missing reading is interpolated from the readings before and after. The sensors concerned carry the attribute `interpolated_readings`. | Complete. Interpolated readings are orange, values calculated from them yellow. |
+| **More than 7 readings in a row** | Incomplete. Only the sensors that need the missing reading are "Unknown". | Incomplete. Unknown values are light red, and the "Definition" sheet names the days concerned. |
+
+In both cases you get a notification with the time and the sensors concerned. The "Rohdaten" (raw data) sheet and the CSV and CMS files always hold only what the SMGW recorded.
+
+- **How accurate is it?** The notification names the largest possible deviation. If the reading of a switch time is missing, the total daily consumption is still exact, only its split into tariff zones is estimated. If the midnight reading is missing, at most a little consumption moves between the two days.
+- **Why 7?** The German [VDE FNN rules on substitute values](https://www.vde.com/resource/blob/2523598/5d1f86f2eae2ff6e2162257efeff3924/vde-fnn-hinweis-plausibilisierung-messwertverarbeiter-data.pdf) (December 2026, rule MVE024, in German) allow interpolation up to this limit. They are written for the parties that process readings for billing; the integration uses them as its yardstick. For larger gaps they provide rough estimates from averages, which the integration does not make.
+- **Was it a self-test?** The SMGW's log shows it as message 10063 (start) and 10064 (end). See [X4](#x4) for how to export the log.
+- **Exception:** In the hour that the change to winter time repeats, nothing is interpolated, because a single reading cannot be assigned to one of the two passes with certainty.
 
 ---
 

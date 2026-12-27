@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
-from functools import partial
+from functools import partial, reduce
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -12,6 +12,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers import translation
 from homeassistant.helpers.event import (
@@ -34,11 +35,14 @@ from homeassistant.util import dt as dt_util
 
 from . import day_rules, zone_schedule
 from .const import (
+    CLOSING_WAIT_MINUTES,
     CONF_DEVICE_NAME,
     CONF_INSTANCE_ID,
     CONF_METER_ID,
     CONF_UPDATE_TIME,
     CONF_ZONE_SCHEDULE,
+    DATA_INTERPOLATED,
+    DEFAULT_DEVICE_NAME,
     DEFAULT_UPDATE_TIME,
     DOMAIN,
     EXC_SETUP_FETCH_FAILED,
@@ -49,6 +53,7 @@ from .const import (
     ISSUE_METER_MISSING_SEVERAL,
     ISSUE_NO_RECENT_DATA,
     NOTIFY_DATA_GAP,
+    NOTIFY_READING_GAP,
     OBIS_EXPORT,
     OBIS_IMPORT,
     RETRY_DELAYS_MINUTES,
@@ -59,6 +64,8 @@ from .const import (
     SENSOR_METER_FEEDIN_PREV_DAY_CLOSE,
     STALE_DAYS_THRESHOLD,
     STORE_VERSION,
+    TEXT_GAP_INCOMPLETE,
+    TEXT_GAP_INTERPOLATED,
     ZONE_NAME,
     ZONE_TIME,
     device_slug,
@@ -71,9 +78,11 @@ from .smgw_client import (
     CMS_EXPORT_READ_TIMEOUT_S,
     DailyData,
     LogExportResult,
+    MissingReading,
     SmgwAuthError,
     SmgwClient,
     SmgwClientError,
+    SmgwDayNotClosedError,
     SmgwLogLimitError,
     SmgwMeterMissingError,
     SmgwNoDataError,
@@ -128,6 +137,15 @@ def data_gap_notification_id(entry_id: str) -> str:
     return f"{DOMAIN}_{NOTIFY_DATA_GAP}_{entry_id}"
 
 
+def reading_gap_notification_id(entry_id: str, day: date) -> str:
+    """Persistent-notification id for missing readings on one day.
+
+    One id per day: a missing midnight reading concerns two days, and the
+    second notice must not replace the first.
+    """
+    return f"{DOMAIN}_{NOTIFY_READING_GAP}_{entry_id}_{day.isoformat()}"
+
+
 class FetchFailed(UpdateFailed):
     """A failed daily fetch, explained for the notices.
 
@@ -159,6 +177,66 @@ _DATA_GAP_FALLBACK_BODY = (
     "still be stored in the gateway, in which case the export service "
     "can retrieve them. This notice stays until you dismiss it."
 )
+_READING_GAP_FALLBACK = {
+    "reading_gap_interpolated.title": "{device}: {count} interpolated ({date})",
+    "reading_gap_interpolated.description": (
+        "{intro}\n\n{readings}\n\nCalculated from this: {sensors}.\n\nThis "
+        "is accepted practice: the German VDE FNN rules on substitute"
+        " values (December 2026) allow interpolation for up to 7 "
+        "missing readings in a row.\n\nPossible cause: a self-test "
+        "(about every 28 days) or another temporary outage of the "
+        "gateway at exactly the moment the reading was due."
+    ),
+    "reading_gap_incomplete.title": (
+        "{device}: readings missing, sensors incomplete ({date})"
+    ),
+    "reading_gap_incomplete.description": (
+        "The **gateway** recorded {what} {gaps}. The **sensors** are "
+        "therefore incomplete.\n\nUnknown: {sensors}.\n\n{reason}"
+    ),
+    "gap_count_one": "1 missing reading",
+    "gap_count_many": "{count} missing readings",
+    "gap_intro_one": (
+        "The **gateway** did not record one reading that is needed. "
+        "The **sensors** are complete all the same, because it could "
+        "be interpolated:"
+    ),
+    "gap_intro_many": (
+        "The **gateway** did not record {count} readings that are "
+        "needed. The **sensors** are complete all the same, because "
+        "they could be interpolated:"
+    ),
+    "gap_reading": (
+        "- {time}, {register}: {value} kWh, at most {deviation} kWh "
+        "off"
+    ),
+    "gap_register_import": "consumption (1.8.0)",
+    "gap_register_export": "feed-in (2.8.0)",
+    "gap_what_all": "no readings",
+    "gap_what_register": "no readings for {register}",
+    "gap_at": "at {first}",
+    "gap_between": "from {first} to {last}",
+    "gap_from": "from {first} on",
+    "gap_until": "until {last}",
+    "gap_all_day": "all day",
+    "gap_and": "{first} and {last}",
+    "gap_reason_long": (
+        "Nothing is interpolated here: the German VDE FNN rules on "
+        "substitute values (December 2026) allow that only for up to "
+        "7 missing readings in a row. For larger gaps they provide "
+        "rough estimates from averages, which the integration does "
+        "not make."
+    ),
+    "gap_reason_repeated_hour": (
+        "In the hour that the clock change repeats, a single reading "
+        "cannot be assigned to one of the two passes with certainty. "
+        "That is why nothing is interpolated there."
+    ),
+    "gap_also_interpolated": (
+        "Also interpolated on this day:\n\n{readings}\n\nCalculated from "
+        "this: {sensors}."
+    ),
+}
 
 
 class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -519,7 +597,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except UpdateFailed as err:
             self._schedule_retry(err, target_date)
         else:
-            if self._retry_attempt:
+            if self._retry_attempt and self._unsub_retry is None:
                 if published:
                     _LOGGER.info(
                         "SMGW data fetch for %s succeeded on retry %d",
@@ -659,6 +737,24 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self.hass.config.language.startswith("de"):
             return value.strftime("%d.%m.%Y")
         return value.isoformat()
+
+    def _fmt_clock(self, value: datetime, day: date) -> str:
+        """The time of a reading of ``day``: "17:00", its closing one "24:00".
+
+        A time beyond the day carries its date.
+        """
+        if value.date() == day:
+            return f"{value:%H:%M}"
+        if value.date() == day + timedelta(days=1) and value.time() < time(0, 1):
+            return "24:00"
+        return f"{self._fmt_date(value.date())}, {value:%H:%M}"
+
+    def _fmt_kwh(self, value: float) -> str:
+        """Render a meter value with four decimals and the reader's comma."""
+        text = f"{value:.4f}"
+        if self.hass.config.language.startswith("de"):
+            return text.replace(".", ",")
+        return text
 
     def _fmt_last_success(self, value: str | None) -> str:
         """The last fetched day for the no-data notice, or that there is none.
@@ -845,8 +941,11 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryAuthFailed(
                 f"Authentication failed: {err}"
             ) from err
+        except SmgwDayNotClosedError as err:
+            self._wait_for_closing(yesterday, err)
+            return False
         except SmgwNoDataError as err:
-            # The gateway responded fine but has no (complete) daily values for
+            # The gateway responded fine but has no usable daily values for
             # yesterday — e.g. a frozen meter after an account/meter swap. This
             # is NOT an auth or connection failure: do not trigger reauth, do not
             # crash, and keep any existing sensor values. Surface it as a
@@ -866,6 +965,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_key=ISSUE_NO_RECENT_DATA,
                 translation_placeholders={
                     "date": self._fmt_date(yesterday),
+                    "device": self._device_label,
                     "last_date": self._fmt_last_success(last_date),
                 },
             )
@@ -953,27 +1053,221 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             }
         )
 
-        feedin = daily_data.daily_export_total
+        def _kwh(value: float | None) -> str:
+            return f"{value:.4f} kWh" if value is not None else "unknown"
+
         _LOGGER.info(
             "Successfully fetched SMGW data for %s: "
-            "Import total=%.4f kWh (%s), Export total=%s",
+            "Import total=%s (%s), Export total=%s",
             yesterday,
-            daily_data.daily_import_total,
+            _kwh(daily_data.daily_import_total),
             ", ".join(
-                f"{name}={val:.4f}"
+                f"{name}={_kwh(val)}"
                 for name, val in daily_data.zone_totals.items()
             ),
-            f"{feedin:.4f} kWh" if feedin is not None else "unknown",
+            _kwh(daily_data.daily_export_total),
         )
 
         # Update coordinator data (triggers sensor updates)
+        previous = self.data or {}
         self.async_set_updated_data(data)
+        # A register that is gone for good would otherwise leave a new notice
+        # every night; the first one says it all.
+        already_told = (
+            not daily_data.interpolated
+            and all(m.obis_code == OBIS_EXPORT for m in daily_data.missing)
+            and data[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] is None
+            and SENSOR_METER_FEEDIN_PREV_DAY_CLOSE in previous
+            and previous[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] is None
+        )
+        if not already_told:
+            await self._async_notify_reading_gap(daily_data, data)
         return True
+
+    def _wait_for_closing(self, day: date, err: SmgwDayNotClosedError) -> None:
+        """Ask again shortly: the day's closing reading may still arrive.
+
+        Not a failure, so there is no notice and no error in the log. It ends
+        by itself: once midnight is two hours ago the client no longer waits
+        and the day is published with what there is.
+        """
+        _LOGGER.info(
+            "%s — asking again in %d minutes", err, CLOSING_WAIT_MINUTES
+        )
+        # The gateway answered, so a pending connection notice is stale.
+        ir.async_delete_issue(self.hass, DOMAIN, self._fetch_issue_id)
+        ir.async_delete_issue(self.hass, DOMAIN, self._meter_issue_id)
+        self._cancel_retry()
+        self._unsub_retry = async_call_later(
+            self.hass,
+            CLOSING_WAIT_MINUTES * 60,
+            partial(self._handle_retry, target_date=day),
+        )
+
+    async def _async_notify_reading_gap(
+        self, daily_data: DailyData, data: dict[str, Any]
+    ) -> None:
+        """Tell the user which readings the gateway lacks, and what follows.
+
+        Two texts: every gap was interpolated and the sensors are complete, or
+        some sensors stay unknown. Both name the gateway first and the sensors
+        second, so "complete" cannot be read as a statement about the
+        gateway's data. A day with every reading leaves no notice.
+        """
+        if not daily_data.interpolated and not daily_data.missing:
+            return
+        strings = {
+            **await self._async_strings("exceptions"),
+            **await self._async_strings("issues"),
+        }
+
+        def fill(key: str, path: str, placeholders: dict[str, str]) -> str:
+            for template in (
+                strings.get(f"component.{DOMAIN}.{path}"),
+                _READING_GAP_FALLBACK[key],
+            ):
+                try:
+                    if template:
+                        return template.format(**placeholders)
+                except (KeyError, IndexError, ValueError):
+                    continue
+            return key
+
+        def phrase(key: str, **placeholders: str) -> str:
+            return fill(key, f"exceptions.{key}.message", placeholders)
+
+        def text(part: str, **placeholders: str) -> str:
+            return fill(f"{notice}.{part}", f"issues.{notice}.{part}", placeholders)
+
+        def register(obis: str) -> str:
+            return phrase(
+                "gap_register_export" if obis == OBIS_EXPORT
+                else "gap_register_import"
+            )
+
+        def clock(moment: datetime) -> str:
+            return self._fmt_clock(moment, daily_data.date)
+
+        common = {
+            "device": self._device_label,
+            "date": self._fmt_date(daily_data.date),
+        }
+        readings = "\n".join(
+            phrase(
+                "gap_reading",
+                time=clock(reading.timestamp),
+                register=register(reading.obis_code),
+                value=self._fmt_kwh(reading.value),
+                deviation=self._fmt_kwh(reading.max_deviation),
+            )
+            for reading in daily_data.interpolated
+        )
+        estimated = self._sensor_names(data.get(DATA_INTERPOLATED, {}))
+
+        if not daily_data.missing:
+            notice = TEXT_GAP_INTERPOLATED
+            count = str(len(daily_data.interpolated))
+            number = "one" if count == "1" else "many"
+            title = text(
+                "title", **common, count=phrase(f"gap_count_{number}", count=count)
+            )
+            body = text(
+                "description",
+                **common,
+                intro=phrase(f"gap_intro_{number}", count=count),
+                readings=readings,
+                sensors=estimated,
+            )
+        else:
+            notice = TEXT_GAP_INCOMPLETE
+
+            def gap(missing: MissingReading) -> str:
+                first, last = missing.first, missing.last
+                if first is None and last is None:
+                    return phrase("gap_all_day")
+                if last is None:
+                    return phrase("gap_from", first=clock(first))
+                if first is None:
+                    return phrase("gap_until", last=clock(last))
+                if first == last:
+                    return phrase("gap_at", first=clock(first))
+                return phrase("gap_between", first=clock(first), last=clock(last))
+
+            # Name the register only if the other one has readings in the gap.
+            registers = {m.obis_code for m in daily_data.missing}
+            what = phrase("gap_what_all")
+            if len(registers) == 1 and any(
+                r.obis_code not in registers
+                and (m.first or r.timestamp) <= r.timestamp <= (m.last or r.timestamp)
+                for m in daily_data.missing
+                for r in daily_data.raw_readings
+            ):
+                what = phrase("gap_what_register", register=register(*registers))
+            reasons = dict.fromkeys(
+                phrase(
+                    "gap_reason_repeated_hour" if m.in_repeated_hour
+                    else "gap_reason_long"
+                )
+                for m in daily_data.missing
+            )
+            title = text("title", **common)
+            body = text(
+                "description",
+                **common,
+                gaps=reduce(
+                    lambda first, last: phrase("gap_and", first=first, last=last),
+                    dict.fromkeys(gap(m) for m in daily_data.missing),
+                ),
+                what=what,
+                sensors=self._sensor_names(
+                    key for key, value in data.items()
+                    if value is None and not key.startswith("_")
+                ),
+                reason="\n\n".join(reasons),
+            )
+            if daily_data.interpolated:
+                body += "\n\n" + phrase(
+                    "gap_also_interpolated", readings=readings, sensors=estimated
+                )
+
+        persistent_notification.async_create(
+            self.hass,
+            body,
+            title=title,
+            notification_id=reading_gap_notification_id(
+                self.config_entry.entry_id, daily_data.date
+            ),
+        )
+
+    def _sensor_names(self, keys: Iterable[str]) -> str:
+        """The names the user sees for these sensor keys, comma separated.
+
+        From the entity registry, because the first fetch after a restart runs
+        before the sensors have a state. A sensor that is not registered yet
+        (first setup) is named by its zone, or by its key.
+        """
+        registry = er.async_get(self.hass)
+        slug = device_slug(self.config_entry.data.get(CONF_INSTANCE_ID, 1))
+        zones = {slot_key(n): name for name, n in self._slot_zone_names.items()}
+        names: list[str] = []
+        for key in keys:
+            entity_id = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{slug}_{key}"
+            )
+            entry = registry.async_get(entity_id) if entity_id else None
+            name = (entry.name or entry.original_name) if entry else None
+            names.append(name or zones.get(key, key))
+        return ", ".join(names) or "—"
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Called for manual refreshes from the UI."""
         await self._async_do_daily_fetch()
         return self.data if self.data is not None else {}
+
+    @property
+    def _device_label(self) -> str:
+        """The device name for a notice; several entries need telling apart."""
+        return self.device_name or DEFAULT_DEVICE_NAME
 
     @property
     def _no_data_issue_id(self) -> str:
@@ -1416,20 +1710,41 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Fill the sensors by zone NAME, not by position: with different
         # layouts per day type (e.g. Sunday = all NT) a zone that does not
         # occur on the fetched day simply consumed 0 kWh there.
+        zone_of_slot: dict[int, str | None] = {n: name for name, n in slots.items()}
         if day_slots and not set(daily_data.zone_totals) <= set(slots):
             # The fetched day was split by a layout whose zone names are not
             # today's (a scheduled change renamed a zone, and this is the last
             # day of the old layout): the sensors are identified by number,
             # so each zone feeds the sensor it had under that layout.
             day_names = {n: name for name, n in day_slots.items()}
-            for n in slots.values():
-                name = day_names.get(n)
-                data[slot_key(n)] = daily_data.zone_totals.get(name, 0.0)
-        else:
-            for name, n in slots.items():
-                data[slot_key(n)] = daily_data.zone_totals.get(name, 0.0)
+            zone_of_slot = {n: day_names.get(n) for n in slots.values()}
+        for n, name in zone_of_slot.items():
+            data[slot_key(n)] = daily_data.zone_totals.get(name, 0.0)
         for n, value in enumerate(daily_data.import_boundaries[1:-1], 1):
             data[switch_key(n)] = value
+
+        # Which values rest on an interpolated reading, for the sensors.
+        by_index = daily_data.interpolated_import
+        by_side = daily_data.interpolated_export
+        last = len(daily_data.import_boundaries) - 1
+        sources = {
+            SENSOR_DAILY_CONSUMPTION_TOTAL: [by_index.get(0), by_index.get(last)],
+            SENSOR_DAILY_FEEDIN_TOTAL: [by_side.get(0), by_side.get(1)],
+            SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE: [by_index.get(last)],
+            SENSOR_METER_FEEDIN_PREV_DAY_CLOSE: [by_side.get(1)],
+            **{
+                slot_key(n): daily_data.interpolated_zones.get(name, [])
+                for n, name in zone_of_slot.items()
+            },
+            **{switch_key(n): [by_index.get(n)] for n in range(1, last)},
+        }
+        interpolated = {
+            key: [f"{r.timestamp:%Y-%m-%d %H:%M}" for r in readings if r is not None]
+            for key, readings in sources.items()
+            if data[key] is not None and any(r is not None for r in readings)
+        }
+        if interpolated:
+            data[DATA_INTERPOLATED] = interpolated
         return data
 
     async def async_unload(self) -> None:

@@ -16,14 +16,20 @@ from __future__ import annotations
 import csv
 import zipfile
 from collections import Counter, defaultdict
-from datetime import datetime
+from collections.abc import Iterable
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from .aggregation import DailySummary
 from .const import OBIS_EXPORT, OBIS_IMPORT
 from .log_parser import LogEntry
-from .smgw_client import MeterReading, utc_instant
+from .smgw_client import (
+    INTERPOLATION_MAX_MISSING,
+    MeterReading,
+    MissingReading,
+    utc_instant,
+)
 
 # Wide-format column headers for the raw-dump CSV. The UTC column (since
 # v3.6.3) tells the two passes of the repeated autumn hour apart, which share
@@ -44,6 +50,92 @@ def _fmt_dt(dt: datetime | None) -> str:
 def _fmt_utc(local: datetime) -> str:
     """The UTC moment of a naive legal-time timestamp, as plain text."""
     return _fmt_dt(utc_instant(local).replace(tzinfo=None))
+
+
+def _fmt_kwh(value: float) -> str:
+    """A meter value inside a German sentence (comma, four decimals)."""
+    return f"{value:.4f}".replace(".", ",")
+
+
+def _day_ranges(days: Iterable[date]) -> str:
+    """The days as text, consecutive ones joined ("2026-09-06 bis 2026-09-09")."""
+    ranges: list[list[date]] = []
+    for day in sorted(days):
+        if ranges and day - ranges[-1][-1] == timedelta(days=1):
+            ranges[-1][1:] = [day]
+        else:
+            ranges.append([day])
+    return ", ".join(" bis ".join(d.isoformat() for d in span) for span in ranges)
+
+
+def _data_status(
+    daily_summary: list[DailySummary],
+    estimates: int,
+    incomplete: dict[date, dict[str, MissingReading]],
+) -> list[str]:
+    """What the gateway delivered and what that means for the day sheets.
+
+    Three cases: everything measured, every gap interpolated, or gaps left.
+    The first sentence is always about the gateway, the second about the
+    workbook, so that "complete" can never be read as a statement about the
+    gateway's own data.
+    """
+    raw_only = (
+        "Das Blatt „Rohdaten“ sowie die CSV- und die CMS-Datei enthalten nur, "
+        "was das SMGW aufgezeichnet hat."
+    )
+    if incomplete:
+        missing = [m for gaps in incomplete.values() for m in gaps.values()]
+        lines = [
+            "Dem SMGW fehlen Zählerstände. Tagesendwerte und Tarifzonen sind "
+            "deshalb unvollständig (hellrot markiert). Betroffene Tage: "
+            f"{_day_ranges(incomplete)}.",
+        ]
+        if not all(m.in_repeated_hour for m in missing):
+            lines.append(
+                "Interpoliert wird dort nicht mehr: Das VDE-FNN-Regelwerk zur "
+                "Ersatzwertbildung (Ergänzung zur VDE-AR-N 4400, Dezember "
+                "2026, MVE024) lässt das nur bei höchstens "
+                f"{INTERPOLATION_MAX_MISSING} fehlenden Zählerständen in Folge "
+                "zu. Für größere Lücken sieht es grobe Schätzungen aus "
+                "Durchschnittswerten vor, auf die die Integration verzichtet."
+            )
+        if any(m.in_repeated_hour for m in missing):
+            lines.append(
+                "In der doppelten Stunde der Zeitumstellung lässt sich ein "
+                "einzelner Zählerstand keinem der beiden Durchgänge sicher "
+                "zuordnen. Deshalb wird dort nicht interpoliert."
+            )
+        return [*lines, raw_only]
+    if estimates:
+        first = (
+            "Dem SMGW fehlt 1 benötigter Zählerstand. Tagesendwerte und "
+            "Tarifzonen sind trotzdem vollständig, weil er interpoliert wurde "
+            "(farbig markiert)."
+            if estimates == 1
+            else f"Dem SMGW fehlen {estimates} benötigte Zählerstände. "
+            "Tagesendwerte und Tarifzonen sind trotzdem vollständig, weil sie "
+            "interpoliert wurden (farbig markiert)."
+        )
+        return [
+            first,
+            "Das ist fachlich zulässig: Das VDE-FNN-Regelwerk zur "
+            "Ersatzwertbildung (Ergänzung zur VDE-AR-N 4400, Dezember 2026, "
+            "MVE024) erlaubt die Interpolation bei bis zu "
+            f"{INTERPOLATION_MAX_MISSING} fehlenden Zählerständen in Folge.",
+            raw_only,
+        ]
+    lines = [
+        "Das SMGW hat alle im Zeitraum benötigten Zählerstände geliefert. "
+        "Tagesendwerte und Tarifzonen sind vollständig."
+    ]
+    if any(
+        s.consumption_total is None and s.feedin_total is None for s in daily_summary
+    ):
+        lines.append(
+            "Ein Tag, den der Zeitraum nur teilweise umfasst, hat leere Zellen."
+        )
+    return lines
 
 
 def _safe_text(value: str) -> str:
@@ -160,9 +252,17 @@ def write_xlsx(
 
     A zone that does not occur on a day consumed 0 kWh there, like its sensor;
     an empty consumption cell always means a missing reading.
+
+    ``meta["incomplete_days"]`` optionally holds the gaps that could not be
+    interpolated (see :func:`aggregation.incomplete_days`).
+
+    An interpolated reading, every value calculated from one and every value
+    that is unknown because of a gap get a coloured cell; the section
+    "Datenstand" of the "Definition" sheet explains them. "Rohdaten" holds
+    measured readings only.
     """
     from openpyxl import Workbook
-    from openpyxl.styles import Alignment, Font
+    from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     zones: list[tuple[str, str]] = [
@@ -224,6 +324,12 @@ def write_xlsx(
         )
 
     wb = Workbook()
+    fill_interpolated = PatternFill("solid", start_color="F8CBAD")
+    fill_derived = PatternFill("solid", start_color="FFF2CC")
+    fill_unknown = PatternFill("solid", start_color="FFC7CE")
+    incomplete: dict[date, dict[str, MissingReading]] = (
+        meta.get("incomplete_days") or {}
+    )
 
     # --- Sheet 1: raw readings (long: one row per reading) --------------
     raw = wb.active
@@ -253,6 +359,15 @@ def write_xlsx(
             s.day.isoformat(), _fmt_dt(s.end_timestamp),
             s.import_end, s.export_end,
         ])
+        gaps = incomplete.get(s.day, {})
+        for column, interpolated, label in (
+            (3, s.interpolated_import, "end"),
+            (4, s.interpolated_export, "export end"),
+        ):
+            if "end" in interpolated:
+                ende.cell(ende.max_row, column).fill = fill_interpolated
+            elif label in gaps:
+                ende.cell(ende.max_row, column).fill = fill_unknown
     for row in ende.iter_rows(min_row=2, min_col=3, max_col=4):
         for cell in row:
             cell.number_format = "0.0000"
@@ -278,6 +393,38 @@ def write_xlsx(
             s.consumption_total,
             s.feedin_total,
         ])
+        gaps = incomplete.get(s.day, {})
+        if not s.interpolated and not gaps:
+            continue
+        # Same order as the columns above. An empty switch column is marked
+        # only if the day has that switch time, an empty value only if the
+        # gateway (not the chosen range) is the reason.
+        import_gap = any(not label.startswith("export ") for label in gaps)
+        export_gap = any(label.startswith("export ") for label in gaps)
+        estimated_total = {"start", "end"} & s.interpolated_import.keys()
+        marks = [
+            (False, False, False),
+            *[
+                (label in s.interpolated_import, False, label in gaps)
+                for label in ("start", *inner_times, "end")
+            ],
+            *[
+                (False, name in s.interpolated_zones, import_gap)
+                for name in zone_names
+            ],
+            (False, bool(estimated_total), import_gap),
+            (False, bool(s.interpolated_export), export_gap),
+        ]
+        for cell, (interpolated, derived, unknown) in zip(
+            tarif[tarif.max_row], marks
+        ):
+            if cell.value is None:
+                if unknown:
+                    cell.fill = fill_unknown
+            elif interpolated:
+                cell.fill = fill_interpolated
+            elif derived:
+                cell.fill = fill_derived
     for row in tarif.iter_rows(min_row=2, min_col=2, max_col=tarif.max_column):
         for cell in row:
             cell.number_format = "0.0000"
@@ -297,6 +444,42 @@ def write_xlsx(
     source = _source_line(meta)
     if source:
         info[f"A{row}"] = _safe_text(source)
+        row += 1
+    row += 1
+    info[f"A{row}"] = "Datenstand"
+    info[f"A{row}"].font = bold
+    row += 1
+    # The end of one day is the start of the next: list each reading once.
+    estimates = {
+        (r.timestamp, r.obis_code): r for s in daily_summary for r in s.interpolated
+    }
+    for line in _data_status(daily_summary, len(estimates), incomplete):
+        info[f"A{row}"] = line
+        row += 1
+    for used, fill, meaning in (
+        (estimates, fill_interpolated, "interpolierter Zählerstand"),
+        (
+            estimates,
+            fill_derived,
+            "Verbrauch oder Einspeisung, mit einem interpolierten Zählerstand "
+            "berechnet",
+        ),
+        (incomplete, fill_unknown, "unbekannt, weil ein Zählerstand fehlt"),
+    ):
+        if used:
+            info[f"A{row}"] = f"Zelle in dieser Farbe: {meaning}"
+            info[f"A{row}"].fill = fill
+            row += 1
+    for (moment, obis), r in sorted(estimates.items()):
+        info[f"A{row}"] = (
+            f"Interpoliert: {_fmt_dt(moment)}, "
+            f"{'2.8.0 Einspeisung' if obis == OBIS_EXPORT else '1.8.0 Bezug'}: "
+            f"{_fmt_kwh(r.value)} kWh, berechnet aus "
+            f"{_fmt_kwh(r.before.value)} kWh ({_fmt_dt(r.before.timestamp)}) "
+            f"und {_fmt_kwh(r.after.value)} kWh "
+            f"({_fmt_dt(r.after.timestamp)}), höchstens "
+            f"{_fmt_kwh(r.max_deviation)} kWh Abweichung"
+        )
         row += 1
     row += 1
     info[f"A{row}"] = "Tagesendwert"
@@ -366,8 +549,9 @@ def write_xlsx(
     )
     row += 1
     info[f"A{row}"] = (
-        "Falls für einen Tag ein benötigter Messpunkt fehlt (00:00 oder "
-        "eine Umschaltzeit), bleibt die betroffene berechnete Spalte leer."
+        "Fehlt für einen Tag ein benötigter Messpunkt (00:00 oder eine "
+        "Umschaltzeit) und lässt er sich nicht interpolieren, bleibt die "
+        "betroffene berechnete Spalte leer (siehe „Datenstand“)."
     )
     row += 1
     if day_type_windows or len(period_windows) > 1:

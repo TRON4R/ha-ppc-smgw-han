@@ -253,22 +253,52 @@
   "entity": {
     "sensor": {
       "daily_consumption_total": {
-        "name": "Tagesverbrauch gesamt"
+        "name": "Tagesverbrauch gesamt",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "daily_consumption_zone": {
-        "name": "Tagesverbrauch {zone_name}"
+        "name": "Tagesverbrauch {zone_name}",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "daily_feedin_total": {
-        "name": "Tageseinspeisung gesamt"
+        "name": "Tageseinspeisung gesamt",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "meter_consumption_prev_day_close": {
-        "name": "Zählerstand Verbrauch Endstand Vortag"
+        "name": "Zählerstand Verbrauch Endstand Vortag",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "meter_consumption_switch": {
-        "name": "Zählerstand Verbrauch Tarifwechsel {index}"
+        "name": "Zählerstand Verbrauch Tarifwechsel {index}",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "meter_feedin_prev_day_close": {
-        "name": "Zählerstand Einspeisung Endstand Vortag"
+        "name": "Zählerstand Einspeisung Endstand Vortag",
+        "state_attributes": {
+          "interpolated_readings": {
+            "name": "Interpolierte Zählerstände"
+          }
+        }
       },
       "date": {
         "name": "Tagesdatum"
@@ -487,12 +517,66 @@
     },
     "reason_not_logged_in": {
       "message": "Interner Fehler der Integration: Eine Anfrage sollte ohne vorherige Anmeldung gesendet werden. Bitte als Fehler auf GitHub melden."
+    },
+    "gap_count_one": {
+      "message": "1 fehlender Zählerstand"
+    },
+    "gap_count_many": {
+      "message": "{count} fehlende Zählerstände"
+    },
+    "gap_intro_one": {
+      "message": "Das **SMGW** hat einen benötigten Zählerstand nicht aufgezeichnet. Die **Sensoren** sind trotzdem vollständig, weil er interpoliert werden konnte:"
+    },
+    "gap_intro_many": {
+      "message": "Das **SMGW** hat {count} benötigte Zählerstände nicht aufgezeichnet. Die **Sensoren** sind trotzdem vollständig, weil sie interpoliert werden konnten:"
+    },
+    "gap_reading": {
+      "message": "- {time} Uhr, {register}: {value} kWh, höchstens {deviation} kWh daneben"
+    },
+    "gap_register_import": {
+      "message": "Verbrauch (1.8.0)"
+    },
+    "gap_register_export": {
+      "message": "Einspeisung (2.8.0)"
+    },
+    "gap_what_all": {
+      "message": "keine Zählerstände"
+    },
+    "gap_what_register": {
+      "message": "keine Zählerstände für {register}"
+    },
+    "gap_at": {
+      "message": "um {first} Uhr"
+    },
+    "gap_between": {
+      "message": "von {first} bis {last} Uhr"
+    },
+    "gap_from": {
+      "message": "ab {first} Uhr"
+    },
+    "gap_until": {
+      "message": "bis {last} Uhr"
+    },
+    "gap_all_day": {
+      "message": "den ganzen Tag"
+    },
+    "gap_and": {
+      "message": "{first} und {last}"
+    },
+    "gap_reason_long": {
+      "message": "Interpoliert wird hier nicht mehr: Das VDE-FNN-Regelwerk zur Ersatzwertbildung (Dezember 2026) lässt das nur bei höchstens 7 fehlenden Zählerständen in Folge zu. Für größere Lücken sieht es grobe Schätzungen aus Durchschnittswerten vor, auf die die Integration verzichtet."
+    },
+    "gap_reason_repeated_hour": {
+      "message": "In der doppelten Stunde der Zeitumstellung lässt sich ein einzelner Zählerstand keinem der beiden Durchgänge sicher zuordnen. Deshalb wird dort nicht interpoliert."
+    },
+    "gap_also_interpolated": {
+      "message": "An diesem Tag außerdem interpoliert:\n\n{readings}\n\nDamit berechnet: {sensors}."
     }
   },
   "issues": {
     "no_recent_data": {
-      "title": "SMGW-Abruf ergab keine Tageswerte für den {date}",
-      "description": "Für den {date} konnte die Integration keine Tageswerte berechnen: Das Smart Meter Gateway hat für diesen Tag keine oder nicht alle nötigen Zählerstände geliefert. Anmeldung und Verbindung funktionieren. Zuletzt erfolgreich: {last_date}.\n\nHat der Abruf noch nie geklappt, zeichnet das Gateway für diesen Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. Prüfen lässt sich das im Gateway unter „Zähler\" → „Zählerstand\" für diesen Tag. Hat er bisher geklappt, ist oft ein Zählertausch oder eine Umstellung beim Messstellenbetreiber die Ursache.\n\nVorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald wieder ein Tag abgerufen werden konnte."
+      "title": "{device}: keine Tageswerte für den {date}",
+      "description": "Für den {date} konnte die Integration keine Tageswerte berechnen: Das Smart Meter Gateway hat für diesen Tag keine brauchbaren Zählerstände geliefert. Anmeldung und Verbindung funktionieren. Zuletzt erfolgreich: {last_date}.\n\nHat der Abruf noch nie geklappt, zeichnet das Gateway für diesen Zähler vermutlich keine Viertelstundenwerte auf, oder es ist der falsche Zähler ausgewählt. Prüfen lässt sich das im Gateway unter „Zähler\" → „Zählerstand\" für diesen Tag. Hat er bisher geklappt, ist oft ein Zählertausch oder eine Umstellung beim Messstellenbetreiber die Ursache.\n\nVorhandene Sensorwerte bleiben erhalten. Dieser Hinweis verschwindet von selbst, sobald wieder ein Tag abgerufen werden konnte."
     },
     "fetch_retrying": {
       "title": "SMGW-Abruf fehlgeschlagen - wird wiederholt",
@@ -513,6 +597,14 @@
     "data_gap": {
       "title": "SMGW-Tagesdaten fehlen",
       "description": "Seit dem {last_date} wurden keine Tagesdaten mehr erfasst: {days} Tag(e) fehlen ({first_missing} bis {last_missing}). Home Assistant kann sie nicht nachträglich in die Sensoren einfügen; die Messwerte liegen aber möglicherweise noch im Gateway und würden sich in diesem Fall über den Datenexport abrufen lassen. Dieser Hinweis bleibt stehen, bis du ihn wegklickst."
+    },
+    "reading_gap_interpolated": {
+      "title": "{device}: {count} interpoliert ({date})",
+      "description": "{intro}\n\n{readings}\n\nDamit berechnet: {sensors}.\n\nDas ist fachlich zulässig: Das VDE-FNN-Regelwerk zur Ersatzwertbildung (Dezember 2026) erlaubt die Interpolation bei bis zu 7 fehlenden Zählerständen in Folge.\n\nMögliche Ursache: ein Selbsttest (etwa alle 28 Tage) oder ein anderer temporärer Ausfall des SMGW zu genau dem Zeitpunkt der Messwerterhebung."
+    },
+    "reading_gap_incomplete": {
+      "title": "{device}: Zählerstände fehlen, Sensoren unvollständig ({date})",
+      "description": "Das **SMGW** hat {gaps} {what} aufgezeichnet. Die **Sensoren** sind deshalb unvollständig.\n\nUnbekannt: {sensors}.\n\n{reason}"
     }
   }
 }

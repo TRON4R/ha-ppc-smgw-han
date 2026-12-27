@@ -179,6 +179,8 @@ Wenn der Messstellenbetreiber den physischen Zähler im Keller tauscht, kannst d
 
 Auf der **Geräteseite** stehen die Seriennummer des Gateways (die SMGW-ID, z. B. `EPPC**********`) und seine Firmware. Die SMGW-ID zeigt das Gateway auf keiner Seite seiner Weboberfläche, sie steht nur in der Signatur seiner Exporte. Die Integration liest sie deshalb beim ersten nächtlichen Abruf nach einem Start von Home Assistant mit einem kurzen Export über 15 Minuten aus (in derselben Sitzung, ohne zusätzliche Anmeldung) und frischt sie bei jedem Export auf. Bis dahin bleibt das Feld leer.
 
+**Fehlende Zählerstände:** Hat das SMGW einen Zählerstand nicht aufgezeichnet, den die Sensoren brauchen, interpoliert ihn die Integration aus den Werten davor und danach, sofern höchstens 7 Zählerstände in Folge fehlen. Eine Benachrichtigung nennt den berechneten Wert, und die betroffenen Sensoren tragen das Attribut `interpolated_readings`. Bei größeren Lücken bleiben nur die Sensoren „Unbekannt", die den fehlenden Zählerstand brauchen. Mehr dazu in der FAQ unter [S10](https://github.com/TRON4R/ha-ppc-smgw-han/blob/main/docs/faq.md#s10).
+
 ## 📤 Datenexport für beliebige Zeiträume
 
 Die Zählerdaten lassen sich für einen **frei wählbaren Zeitraum** direkt aus Home Assistant abrufen — ohne Umweg über das SMGW-Webinterface. Ausgabe als **CSV**, **Excel** und/oder als **signiertes CMS-Original**.
@@ -194,7 +196,7 @@ Technisch dahinter stehen **zwei Aktionen/Dienste**:
 - **`smgw_han.export_readings`** — eigener Zeitraum über `from_datetime` / `to_datetime`.
 - **`smgw_han.export_period`** — fertige **Zeitraum-Vorgabe** (`Gestern`, `Letzte 7 Tage`, `Letzte 30 Tage`, `Aktueller Monat`, `Letzter Monat`); `from`/`to` inkl. korrektem Tagesabschluss werden automatisch berechnet.
 
-Beide liefern dasselbe Ergebnis: eine Antwort-Variable mit `readings` + `daily_summary`, bei gesetzten Datei-Schaltern zusätzlich `files` mit Download-Links. `parts` nennt die Zahl der Teilabrufe mit Daten, `parts_without_data` die Teile am Anfang, für die das SMGW keine Daten geliefert hat (siehe unten).
+Beide liefern dasselbe Ergebnis: eine Antwort-Variable mit `readings` + `daily_summary`, bei gesetzten Datei-Schaltern zusätzlich `files` mit Download-Links. `readings` enthält nur, was das SMGW aufgezeichnet hat; interpolierte Zählerstände stehen in `daily_summary` beim jeweiligen Tag unter `interpolated`. `parts` nennt die Zahl der Teilabrufe mit Daten, `parts_without_data` die Teile am Anfang, für die das SMGW keine Daten geliefert hat (siehe unten).
 
 **Lange Zeiträume** holt die Integration in Teilen zu höchstens drei Monaten, mit kurzen Pausen dazwischen. Ein SMGW hat einen Jahresexport am Stück mit einem Fehler abgelehnt, Abrufe bis drei Monate liefen dagegen zuverlässig. Geschnitten wird alle drei Monate am Monatstag des Beginns, ein Jahr ab dem 01.01. ergibt also genau die vier Quartale. Für dich ändert sich dabei wenig:
 
@@ -259,7 +261,7 @@ In **Entwicklerwerkzeuge → Aktionen** lassen sich beide Dienste mit beliebigen
 | `period` | `export_period` | Fertiger Zeitraum (Dropdown) |
 | `download_cms` | beide | Speichert zusätzlich das signierte **CMS-Original** (fälschungssicher, wie der „Exportieren"-Button im Webinterface) |
 | `write_csv` | beide | Speichert zusätzlich die Rohdaten als **CSV** (semikolongetrennt, Excel-freundlich) |
-| `write_xlsx` | beide | Speichert zusätzlich eine **Excel-Mappe** (Rohdaten, Tagesendwerte, Tarifzonen; das Blatt „Definition“ nennt Zähler, Gateway und Firmware) |
+| `write_xlsx` | beide | Speichert zusätzlich eine **Excel-Mappe** (Rohdaten, Tagesendwerte, Tarifzonen; das Blatt „Definition“ nennt Zähler, Gateway, Firmware und unter „Datenstand“, ob Zählerstände fehlen oder interpoliert wurden) |
 
 > **Tipp:** „Letzter Monat" (in `export_period`) liefert automatisch den **vollständigen** Vormonat inklusive des Abschluss-Zählerstands am Monatsersten 00:00 — der Wert, den man bei manueller Eingabe leicht vergisst. Bei `export_readings` daran denken: für den Tagesabschluss des letzten Tages das `to` auf **00:15 des Folgetags** setzen.
 
