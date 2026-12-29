@@ -17,9 +17,11 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
+from freezegun import freeze_time
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
+from openpyxl import load_workbook
 from yarl import URL
 
 from custom_components.smgw_han import services
@@ -28,7 +30,7 @@ from custom_components.smgw_han.cms_parser import parse_cms_readings
 from custom_components.smgw_han.const import DOMAIN, OBIS_EXPORT, OBIS_IMPORT
 from custom_components.smgw_han.services import (
     EXPORT_SINGLE_REQUEST_DAYS,
-    _merge_and_aggregate,
+    _merge_parts,
     export_summary,
     run_export,
     split_export_range,
@@ -565,8 +567,145 @@ def test_merge_keeps_both_passes_of_the_repeated_autumn_hour():
     )
     middle = len(readings) // 2
     first, second = readings[: middle + 40], readings[middle - 40 :]
-    merged, summary = _merge_and_aggregate([first, second], lambda _d: GO_ZONES)
-    assert merged == readings
-    assert [s.to_dict() for s in summary] == [
-        s.to_dict() for s in build_daily_summary(readings, lambda _d: GO_ZONES)
+    assert _merge_parts([first, second]) == readings
+
+
+# ----------------------------------------------------------------------
+# A missing midnight at the edge of the range
+# ----------------------------------------------------------------------
+
+EDGE_DAY = date(2026, 12, 10)
+OPENING = datetime(2026, 12, 10, 0, 0, 1)
+CLOSING = datetime(2026, 12, 11, 0, 0, 1)
+STEP = timedelta(minutes=15)
+
+
+def _damaged(moments, *, placeholders: bool) -> list[MeterReading]:
+    """Four days around EDGE_DAY with some quarter hours lost.
+
+    Either they are left out, or the gateway fills in a placeholder: the
+    previous reading once more, at second :00, with the status "not present".
+    """
+    result: list[MeterReading] = []
+    last: dict[str, float] = {}
+    for r in _series(EDGE_DAY - timedelta(days=1), 4):
+        if r.timestamp not in moments:
+            last[r.obis_code] = r.value
+            result.append(r)
+        elif placeholders:
+            result.append(
+                MeterReading(
+                    r.timestamp.replace(second=0), r.obis_code,
+                    last[r.obis_code], r.unit, "not_present",
+                )
+            )
+    return result
+
+
+async def _export_days(hass, gateway, first: date, days: int):
+    start = datetime.combine(first, time(0, 0))
+    return await _export(
+        hass, gateway, start, start + timedelta(days=days, minutes=15)
+    )
+
+
+def _day_of(response) -> dict:
+    (day,) = [
+        d for d in response["daily_summary"]
+        if d["day_of_summary"] == EDGE_DAY.isoformat()
     ]
+    return day
+
+
+@pytest.mark.parametrize("placeholders", [False, True])
+@pytest.mark.parametrize(
+    ("lost", "extra"),
+    [
+        ([OPENING], (datetime(2026, 12, 9, 22, 0), datetime(2026, 12, 10))),
+        ([OPENING + i * STEP for i in range(-3, 4)],
+         (datetime(2026, 12, 9, 22, 0), datetime(2026, 12, 10))),
+        ([CLOSING],
+         (datetime(2026, 12, 11, 0, 15), datetime(2026, 12, 11, 1, 59, 59))),
+        ([CLOSING + i * STEP for i in range(-3, 4)],
+         (datetime(2026, 12, 11, 0, 15), datetime(2026, 12, 11, 1, 59, 59))),
+    ],
+)
+@freeze_time("2026-12-20 12:00:00+01:00")
+async def test_a_day_is_the_same_in_a_short_and_a_long_export(
+    hass: HomeAssistant, lost, extra, placeholders
+):
+    readings = _damaged(lost, placeholders=placeholders)
+    short, long = SliceGateway(readings), SliceGateway(readings)
+    one_day = await _export_days(hass, short, EDGE_DAY, 1)
+    three_days = await _export_days(hass, long, EDGE_DAY - timedelta(days=1), 3)
+
+    # Only the short export needs the neighbours beyond its edge.
+    assert short.requests[1:] == [extra]
+    assert len(long.requests) == 1
+    day = _day_of(one_day)
+    assert day == _day_of(three_days)
+    assert None not in (day["consumption_total"], day["feedin_total"])
+    assert day["interpolated"]
+    # They are nowhere but in the summary of the requested day.
+    assert [d["day_of_summary"] for d in one_day["daily_summary"]] == [
+        EDGE_DAY.isoformat()
+    ]
+    requested = short.slices[b"<?xml part 0"]
+    assert one_day["reading_count"] == len(requested)
+    wb = load_workbook(next(_export_dir(hass, one_day).glob("*.xlsx")))
+    assert wb["Rohdaten"].max_row == len(requested) + 1
+    assert len(list(_export_dir(hass, one_day).glob("*.cms"))) == 1
+
+
+@freeze_time("2026-12-20 12:00:00+01:00")
+async def test_both_edges_and_a_failing_request(hass: HomeAssistant):
+    readings = _damaged([OPENING, CLOSING], placeholders=False)
+    complete = SliceGateway(readings)
+    day = _day_of(await _export_days(hass, complete, EDGE_DAY, 1))
+    assert len(complete.requests) == 3
+    assert day["consumption_total"] is not None
+
+    # The first extra request fails: the export and the other edge stay.
+    failing = SliceGateway(
+        readings, fail_at=1, error=HomeAssistantError("session lost")
+    )
+    response = await _export_days(hass, failing, EDGE_DAY, 1)
+    assert len(failing.requests) == 3
+    partly = _day_of(response)
+    assert partly["import_start"] is None
+    assert partly["import_end"] == day["import_end"]
+    assert partly["zones"] == {"Go": None, "Standard": day["zones"]["Standard"]}
+
+
+@freeze_time("2026-12-11 00:20:00+01:00")
+async def test_an_export_right_after_midnight_does_not_ask_ahead(
+    hass: HomeAssistant,
+):
+    gateway = SliceGateway(
+        [r for r in _damaged([CLOSING], placeholders=False)
+         if r.timestamp < CLOSING]
+    )
+    response = await _export_days(hass, gateway, EDGE_DAY, 1)
+    assert gateway.requests[1:] == [
+        (datetime(2026, 12, 11, 0, 15), datetime(2026, 12, 11, 0, 20))
+    ]
+    day = _day_of(response)
+    assert day["import_end"] is None
+    assert day["zones"]["Go"] is not None
+    assert day["zones"]["Standard"] is None
+    # The workbook names the requested day, not the one after it.
+    wb = load_workbook(next(_export_dir(hass, response).glob("*.xlsx")))
+    lines = [str(cell.value) for cell in wb["Definition"]["A"]]
+    assert any("Betroffene Tage: 2026-12-10." in line for line in lines)
+
+
+async def test_nothing_extra_is_asked_without_need(hass: HomeAssistant):
+    # Complete edges, a lost switch reading, and a range within the day.
+    gateway = SliceGateway(
+        _damaged([OPENING + 20 * STEP], placeholders=False)
+    )
+    await _export_days(hass, gateway, EDGE_DAY, 1)
+    await _export(
+        hass, gateway, datetime(2026, 12, 10, 10), datetime(2026, 12, 10, 12)
+    )
+    assert len(gateway.requests) == 2

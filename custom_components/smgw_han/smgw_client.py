@@ -37,10 +37,13 @@ INTERPOLATION_MAX_MISSING = 7
 # The widest distance between two neighbours that may still be bridged (2 h).
 INTERPOLATION_SPAN = (INTERPOLATION_MAX_MISSING + 1) * READING_GRID
 QUALITY_INTERPOLATED = "interpolated"
-# Not usable as a neighbour: a reading the gateway itself calls invalid, and
-# the placeholder that only repeats the previous value (measured: unchanged in
-# every case of 2026).
-_UNUSABLE_NEIGHBOUR = frozenset({"invalid", "not_present"})
+# Sometimes the gateway does not leave a lost quarter hour out but lists a
+# placeholder for it: the previous reading once more, with the status "not
+# present" (measured: same value and second :00 in all 11 cases of 18 months).
+# It is treated like a missing reading everywhere (see measured_readings).
+QUALITY_NOT_PRESENT = "not_present"
+# Not usable as a neighbour either: a reading the gateway itself calls invalid.
+_UNUSABLE_NEIGHBOUR = frozenset({"invalid", QUALITY_NOT_PRESENT})
 
 # Consumer-log export (action=exportLogData). The gateway refuses a range with
 # more entries than this and names the count instead of sending a file: "Die
@@ -535,6 +538,18 @@ class DailyData:
         ]
 
 
+def measured_readings(
+    meter_readings: list[MeterReading], obis_code: str | None = None
+) -> list[MeterReading]:
+    """The readings (of one register) without the gateway's placeholders."""
+    return [
+        r
+        for r in meter_readings
+        if r.quality != QUALITY_NOT_PRESENT
+        and (obis_code is None or r.obis_code == obis_code)
+    ]
+
+
 def find_closest_reading(
     meter_readings: list[MeterReading],
     target_dt: datetime,
@@ -776,12 +791,63 @@ def resolve_boundary(
     """The reading at a boundary: measured, else interpolated, else ``None``.
 
     ``meter_readings`` must hold a single register. Shared by the nightly
-    fetch and the export, so both show the same value for a gap.
+    fetch and the export, so both show the same value for a gap. A placeholder
+    counts as a gap: its value is a quarter hour (or more) too old.
     """
-    reading = find_boundary_reading(meter_readings, target_dt)
+    measured = measured_readings(meter_readings)
+    reading = find_boundary_reading(measured, target_dt)
     if reading is not None:
         return reading
-    return interpolate_reading(meter_readings, target_dt)
+    return interpolate_reading(measured, target_dt)
+
+
+def midnight_neighbour_ranges(
+    meter_readings: list[MeterReading], start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """What else to ask for so that a missing midnight can be interpolated.
+
+    ``meter_readings`` is what the gateway returned for ``start`` .. ``end``.
+    A range from midnight to midnight holds the neighbours of its first and of
+    its last midnight on one side only. The result covers the other side, for
+    as many hours as may be bridged, and only where it can help: an ordinary
+    range needs nothing. Shared by the nightly fetch and the export.
+    """
+    opening = datetime.combine(start.date(), time(0, 0, 1))
+    if opening < start:
+        opening += timedelta(days=1)
+    closing = datetime.combine(end.date(), time(0, 0, 1))
+    if closing > end:
+        closing -= timedelta(days=1)
+
+    ranges: list[tuple[datetime, datetime]] = []
+    for boundary, sign in ((opening, 1), (closing, -1)):
+        if not start <= boundary <= end:
+            continue
+        if sign > 0:
+            first, last = boundary.replace(second=0) - INTERPOLATION_SPAN, start
+        else:
+            # 01:59:59, because 02:00 does not exist on the spring change
+            # day; the last useful neighbour is at 01:45. The gateway refuses
+            # a range that ends in the future.
+            first, last = end, min(
+                _local_now().replace(microsecond=0),
+                boundary + INTERPOLATION_SPAN - timedelta(seconds=2),
+            )
+        if first >= last:
+            continue
+        near = [
+            r
+            for r in meter_readings
+            if abs(r.timestamp - boundary) < INTERPOLATION_SPAN
+        ]
+        for obis in (OBIS_IMPORT, OBIS_EXPORT):
+            own = measured_readings(near, obis)
+            if resolve_boundary(own, boundary) is None and any(
+                sign * (r.timestamp - boundary) > timedelta(0) for r in own
+            ):
+                ranges.append((first, last))
+                break
+    return ranges
 
 
 class SmgwClient:
@@ -1397,27 +1463,15 @@ class SmgwClient:
             )
             mid = await self._get_meter_values_mid(mid_dropdown)
 
-            next_day = target_date + timedelta(days=1)
-            # Use explicit datetime strings matching the SMGW form format.
-            # to includes 00:15:00 of next_day to safely capture the 00:00:01
-            # closing reading within the 7-minute tolerance window.
-            from_str = target_date.strftime("%Y-%m-%d") + " 00:00:00"
-            to_str = next_day.strftime("%Y-%m-%d") + " 00:15:00"
+            # The range includes 00:15:00 of the next day to safely capture
+            # the 00:00:01 closing reading within the 7-minute tolerance
+            # window.
+            start = datetime.combine(target_date, time(0, 0))
+            end = start + timedelta(days=1, minutes=15)
 
-            _LOGGER.debug(
-                "Fetching Zählerstand data from %s to %s", from_str, to_str
-            )
+            _LOGGER.debug("Fetching Zählerstand data from %s to %s", start, end)
 
-            html = await self._post(
-                {
-                    "action": "showMeterValues",
-                    "mid": mid,
-                    "from": from_str,
-                    "to": to_str,
-                }
-            )
-
-            all_readings = self._parse_meter_values_table(html)
+            all_readings = await self._fetch_meter_values(mid, start, end)
 
             if not all_readings:
                 # Table parsed fine but held no rows: the gateway has no daily
@@ -1428,7 +1482,7 @@ class SmgwClient:
                 )
 
             all_readings += await self._fetch_midnight_neighbours(
-                mid, target_date, all_readings
+                mid, all_readings, start, end
             )
             self._check_day_closed(target_date, all_readings)
 
@@ -1442,69 +1496,47 @@ class SmgwClient:
         finally:
             await self._logout()
 
+    async def _fetch_meter_values(
+        self, mid: str, start: datetime, end: datetime
+    ) -> list[MeterReading]:
+        """Request the table of meter values for a range (logged in)."""
+        # Explicit datetime strings matching the SMGW form format.
+        page = await self._post(
+            {
+                "action": "showMeterValues",
+                "mid": mid,
+                "from": start.strftime("%Y-%m-%d %H:%M:%S"),
+                "to": end.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        )
+        return self._parse_meter_values_table(page)
+
     async def _fetch_midnight_neighbours(
-        self, mid: str, target_date: date, readings: list[MeterReading]
+        self,
+        mid: str,
+        readings: list[MeterReading],
+        start: datetime,
+        end: datetime,
     ) -> list[MeterReading]:
         """The readings beyond a missing midnight, to interpolate it from.
 
-        The daily request covers 00:00 to 00:15 of the next day, so a missing
-        midnight reading has a neighbour on one side only. This asks for the
-        other side, and only then: an ordinary day costs no extra request. A
-        failure is logged and leaves that boundary without a value, it never
-        costs the rest of the day.
+        See :func:`midnight_neighbour_ranges`; an ordinary day costs no extra
+        request. A failure is logged and leaves that boundary without a value,
+        it never costs the rest of the day.
         """
-        opening = datetime.combine(target_date, time(0, 0, 1))
-        closing = opening + timedelta(days=1)
-        ranges: list[tuple[datetime, datetime]] = []
-        for boundary, sign in ((opening, 1), (closing, -1)):
-            for obis in (OBIS_IMPORT, OBIS_EXPORT):
-                own = [r for r in readings if r.obis_code == obis]
-                if find_closest_reading(own, boundary) is not None or not any(
-                    timedelta(0) < sign * (r.timestamp - boundary)
-                    < INTERPOLATION_SPAN
-                    for r in own
-                ):
-                    continue
-                if boundary is opening:
-                    ranges.append(
-                        (
-                            boundary.replace(second=0) - INTERPOLATION_SPAN,
-                            boundary.replace(second=0),
-                        )
-                    )
-                else:
-                    start = boundary.replace(second=0) + READING_GRID
-                    # 01:59:59, because 02:00 does not exist on the spring
-                    # change day; the last useful neighbour is at 01:45.
-                    end = min(
-                        _local_now().replace(microsecond=0),
-                        boundary + INTERPOLATION_SPAN - timedelta(seconds=2),
-                    )
-                    if end > start:
-                        ranges.append((start, end))
-                break
-
         found: list[MeterReading] = []
-        for start, end in ranges:
+        for first, last in midnight_neighbour_ranges(readings, start, end):
             _LOGGER.debug(
                 "Midnight reading missing, fetching its neighbours %s .. %s",
-                start, end,
+                first, last,
             )
             try:
-                page = await self._post(
-                    {
-                        "action": "showMeterValues",
-                        "mid": mid,
-                        "from": start.strftime("%Y-%m-%d %H:%M:%S"),
-                        "to": end.strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                )
-                found += self._parse_meter_values_table(page)
+                found += await self._fetch_meter_values(mid, first, last)
             except SmgwClientError as err:
                 _LOGGER.warning(
                     "Could not fetch the readings %s .. %s around a missing "
                     "midnight reading: %s",
-                    start, end, err,
+                    first, last, err,
                 )
         return found
 
@@ -1514,14 +1546,15 @@ class SmgwClient:
     ) -> None:
         """Raise if the closing reading may still become available.
 
-        That is the case while it is missing, no later reading exists either,
-        and midnight is less than the interpolation span ago.
+        That is the case while it is missing (or a placeholder), no later
+        reading exists either, and midnight is less than the interpolation
+        span ago.
         """
         closing = datetime.combine(target_date, time(0, 0, 1)) + timedelta(days=1)
         if _local_now() >= closing + INTERPOLATION_SPAN:
             return
         for obis in (OBIS_IMPORT, OBIS_EXPORT):
-            own = [r for r in readings if r.obis_code == obis]
+            own = measured_readings(readings, obis)
             if (
                 own
                 and resolve_boundary(own, closing) is None
@@ -1768,7 +1801,8 @@ class SmgwClient:
         A boundary without a reading is interpolated from its neighbours (see
         :func:`interpolate_reading`). If that is not possible either, only the
         values that depend on it are ``None``; the day is rejected only when
-        nothing usable is left or the readings contradict each other.
+        nothing usable is left in either register or the readings contradict
+        each other. The gateway's placeholders count as missing readings.
 
         ``known_registers`` holds the OBIS codes this meter has delivered on
         earlier days. A register without a single reading on the target day
@@ -1777,8 +1811,10 @@ class SmgwClient:
         """
         next_day = target_date + timedelta(days=1)
 
-        import_readings = [r for r in readings if r.obis_code == OBIS_IMPORT]
-        export_readings = [r for r in readings if r.obis_code == OBIS_EXPORT]
+        import_readings = measured_readings(readings, OBIS_IMPORT)
+        export_readings = measured_readings(readings, OBIS_EXPORT)
+        # A register the gateway lists only placeholders for exists, too.
+        known_registers |= {r.obis_code for r in readings}
 
         # Target timestamps: every configured segment start (second :01, as
         # the SMGW records the daily closing values at 00:00:01) plus the
@@ -1828,8 +1864,8 @@ class SmgwClient:
         # An "invalid" status (SMGW "ist valide" = 2 / CMS = 4) means the gateway
         # itself flagged that measurement as untrustworthy. Log it for visibility
         # but keep using the value — behaviour is intentionally unchanged here
-        # (observe-first). "not_present" (3) is a carried-forward placeholder on a
-        # cumulative register and stays silent: daily deltas are unaffected.
+        # (observe-first). A placeholder ("not_present", 3) never gets here: it
+        # counts as a missing reading.
         anchor_candidates = [
             (f"Import {bt:%H:%M} on {bt.date()}", r)
             for bt, r in zip(boundary_times, import_rs)
@@ -1858,10 +1894,14 @@ class SmgwClient:
                 f"for {target_date}"
             )
 
-        if import_readings:
+        if OBIS_IMPORT in known_registers:
             # Meter has 1.8.0 data (consumption or bidirectional). A boundary
             # that is neither measured nor interpolated leaves the values
-            # depending on it unknown.
+            # depending on it unknown. That includes a day without any 1.8.0
+            # reading on a meter that delivered them before: publishing 0
+            # would drop "Zählerstand Verbrauch Endstand Vortag" to 0, which
+            # Home Assistant reads as a meter reset (total_increasing): the
+            # next real reading would then be booked as consumption in full.
             import_boundaries = [
                 r.value if r is not None else None for r in import_rs
             ]
@@ -1876,10 +1916,15 @@ class SmgwClient:
                     for m in missing
                 )
                 # Usable is a day with a complete segment, a total or at
-                # least its closing reading.
-                if import_boundaries[-1] is None and not any(
-                    a is not None and b is not None
-                    for a, b in zip(import_boundaries, import_boundaries[1:])
+                # least the closing reading of one register. The feed-in does
+                # not depend on 1.8.0 and is published without it.
+                if (
+                    import_boundaries[-1] is None
+                    and export_c is None
+                    and not any(
+                        a is not None and b is not None
+                        for a, b in zip(import_boundaries, import_boundaries[1:])
+                    )
                 ):
                     all_timestamps = sorted(
                         set(r.timestamp for r in import_readings + export_readings)
@@ -1897,17 +1942,6 @@ class SmgwClient:
                     "unknown",
                     target_date, names,
                 )
-        elif OBIS_IMPORT in known_registers:
-            # This meter has delivered consumption (1.8.0) before, so a day
-            # without any is a gap, not an export-only meter. Publishing 0
-            # would drop "Zählerstand Verbrauch Endstand Vortag" to 0, which
-            # Home Assistant reads as a meter reset (total_increasing): the
-            # next real reading would then be booked as consumption in full.
-            # Rejected like a day with a missing import boundary.
-            raise SmgwNoDataError(
-                f"No import (1.8.0) readings for {target_date}, although "
-                f"this meter delivered them before"
-            )
         else:
             # Export-only meter (e.g. dedicated PV-production meter on a
             # Modul-2 SMGW where the production meter only exposes 2.8.0).

@@ -293,6 +293,8 @@ If the second meter is read via the same SMGW, the integration detects this when
 
 The SMGW stores a meter reading every 15 minutes. If a self-test is running at exactly that moment, or the SMGW is briefly down, this reading is missing for good, also in the signed CMS file. The SMGW starts the self-test by itself; on two devices examined it ran every 28 days and took about two minutes. No consumption is lost, the meter keeps counting.
 
+Sometimes the SMGW fills the gap with the previous reading once more and marks it as "not present" (`not_present` in the exported raw data). The integration treats it exactly like a missing reading.
+
 For the daily values, the integration only needs the readings at midnight and at your switch times. If one of them is missing, the size of the gap decides:
 
 | Gap | Sensors | Excel export |

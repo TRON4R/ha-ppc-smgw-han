@@ -89,6 +89,7 @@ from .smgw_client import (
     SmgwServerError,
     SmgwTimeoutError,
     TariffZones,
+    measured_readings,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -1073,12 +1074,15 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(data)
         # A register that is gone for good would otherwise leave a new notice
         # every night; the first one says it all.
-        already_told = (
-            not daily_data.interpolated
-            and all(m.obis_code == OBIS_EXPORT for m in daily_data.missing)
-            and data[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] is None
-            and SENSOR_METER_FEEDIN_PREV_DAY_CLOSE in previous
-            and previous[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] is None
+        already_told = not daily_data.interpolated and any(
+            all(m.obis_code == obis for m in daily_data.missing)
+            and data[closing] is None
+            and closing in previous
+            and previous[closing] is None
+            for obis, closing in (
+                (OBIS_IMPORT, SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE),
+                (OBIS_EXPORT, SENSOR_METER_FEEDIN_PREV_DAY_CLOSE),
+            )
         )
         if not already_told:
             await self._async_notify_reading_gap(daily_data, data)
@@ -1200,7 +1204,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 r.obis_code not in registers
                 and (m.first or r.timestamp) <= r.timestamp <= (m.last or r.timestamp)
                 for m in daily_data.missing
-                for r in daily_data.raw_readings
+                for r in measured_readings(daily_data.raw_readings)
             ):
                 what = phrase("gap_what_register", register=register(*registers))
             reasons = dict.fromkeys(

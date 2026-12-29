@@ -109,6 +109,26 @@ def _readings(
     return result
 
 
+def _with_placeholders(readings, moments) -> list[MeterReading]:
+    """The gateway's other way to report a lost quarter hour.
+
+    It repeats the previous reading at second :00 with the status "not
+    present" instead of leaving the quarter hour out.
+    """
+    result: list[MeterReading] = []
+    last: dict[str, float] = {}
+    for r in readings:
+        if r.timestamp in moments:
+            r = _mr(
+                r.timestamp.replace(second=0), last[r.obis_code], r.obis_code,
+                "not_present",
+            )
+        else:
+            last[r.obis_code] = r.value
+        result.append(r)
+    return result
+
+
 def _gap(first: datetime, count: int) -> list[datetime]:
     return [first + i * STEP for i in range(count)]
 
@@ -277,6 +297,50 @@ def test_a_register_running_backwards_across_a_gap_is_rejected():
         _process(readings)
 
 
+# --- placeholders instead of missing readings --------------------------------
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [[AT_17], [CLOSING], _gap(AT_17 - 3 * STEP, 7), _gap(AT_17 - 4 * STEP, 8)],
+)
+def test_a_placeholder_counts_as_a_missing_reading(lost):
+    end = CLOSING + STEP
+    filled = _process(_with_placeholders(_readings(MIDNIGHT, end), lost))
+    left_out = _process(_readings(MIDNIGHT, end, without=lost))
+    assert filled.missing == left_out.missing
+    assert filled.interpolated == left_out.interpolated
+    assert filled.zone_totals == left_out.zone_totals
+    assert filled.daily_import_total == left_out.daily_import_total
+    assert filled.daily_export_total == left_out.daily_export_total
+    assert filled.import_boundaries == left_out.import_boundaries
+
+
+def test_a_day_of_placeholders_is_no_data():
+    # A meter the gateway cannot reach has not consumed 0 kWh.
+    readings = _readings(MIDNIGHT, CLOSING)
+    frozen = _with_placeholders(readings, {r.timestamp for r in readings[2:]})
+    with pytest.raises(SmgwNoDataError):
+        _process(frozen)
+    with pytest.raises(SmgwNoDataError):
+        _process([r for r in frozen if r.quality == "not_present"])
+
+
+def test_a_register_of_placeholders_is_unknown_not_zero():
+    # Known or not: the gateway lists the register, so the meter has it.
+    readings = _readings(MIDNIGHT, CLOSING)
+    daily = _process(
+        [
+            _mr(r.timestamp, 500.0, OBIS_EXPORT, "not_present")
+            if r.obis_code == OBIS_EXPORT else r
+            for r in readings
+        ]
+    )
+    assert daily.daily_export_total is None
+    assert daily.export_next_midnight is None
+    assert daily.daily_import_total == _process(readings).daily_import_total
+
+
 # --- fetching ----------------------------------------------------------------
 
 
@@ -312,6 +376,7 @@ class _Gateway(SmgwClient):
             for key in ("from", "to")
         )
         rows = []
+        flags = {"valid": 1, "invalid": 2, "not_present": 3}
         for r in self.readings:
             if start <= r.timestamp <= end:
                 rows.append(
@@ -320,7 +385,8 @@ class _Gateway(SmgwClient):
                     f'<td id="table_metervalues_col_obis">{r.obis_code}</td>'
                     f'<td id="table_metervalues_col_wert">{r.value:.4f}</td>'
                     '<td id="table_metervalues_col_einheit">kWh</td>'
-                    '<td id="table_metervalues_col_istvalide">1</td></tr>'
+                    '<td id="table_metervalues_col_istvalide">'
+                    f"{flags[r.quality]}</td></tr>"
                 )
         return f'<html><body><table id="metervalue">{"".join(rows)}</table></body></html>'
 
@@ -386,6 +452,33 @@ async def test_the_closing_reading_is_awaited_for_two_hours(now, waits):
         daily = await gateway.async_fetch_daily_data(DAY, ZONES)
     assert daily.import_boundaries[-1] is None
     assert daily.zone_totals["HT"] is not None
+
+
+@freeze_time("2026-12-27 12:00:00+01:00")
+@pytest.mark.parametrize("moment", [MIDNIGHT, CLOSING])
+async def test_a_midnight_placeholder_asks_for_its_neighbours(moment):
+    readings = _readings(*ALL)
+    gateway = _Gateway(_with_placeholders(readings, [moment]))
+    daily = await gateway.async_fetch_daily_data(DAY, ZONES)
+    left_out = _Gateway(_readings(*ALL, without=[moment]))
+    expected = await left_out.async_fetch_daily_data(DAY, ZONES)
+    assert gateway.ranges == left_out.ranges
+    assert len(gateway.ranges) == 2
+    assert daily.interpolated == expected.interpolated
+    assert daily.daily_import_total == expected.daily_import_total
+    assert daily.daily_import_total is not None
+
+
+async def test_a_closing_placeholder_is_no_closing_reading():
+    readings = _with_placeholders(_readings(ALL[0], CLOSING), [CLOSING])
+    with freeze_time("2026-12-27 00:15:00+01:00"):
+        with pytest.raises(SmgwDayNotClosedError):
+            await _Gateway(readings).async_fetch_daily_data(DAY, ZONES)
+    # A quarter of an hour later the next reading is there.
+    readings += _readings(CLOSING + STEP, CLOSING + STEP)
+    with freeze_time("2026-12-27 00:30:00+01:00"):
+        daily = await _Gateway(readings).async_fetch_daily_data(DAY, ZONES)
+    assert daily.import_boundaries[-1] == pytest.approx(_value(CLOSING))
 
 
 # --- coordinator, notice, sensor ---------------------------------------------
@@ -622,26 +715,73 @@ async def test_the_notice_works_without_translations(hass: HomeAssistant):
     assert "up to 7 missing readings in a row" in message
 
 
-async def test_a_register_gone_for_good_is_announced_once(hass: HomeAssistant):
-    def _without_feedin(day):
+@pytest.mark.parametrize(
+    ("gone", "left", "name"),
+    [
+        (OBIS_EXPORT, OBIS_IMPORT, "Einspeisung (2.8.0)"),
+        (OBIS_IMPORT, OBIS_EXPORT, "Verbrauch (1.8.0)"),
+    ],
+)
+async def test_a_register_gone_for_good_is_announced_once(
+    hass: HomeAssistant, gone, left, name
+):
+    def _without(day):
         start = datetime.combine(day, time(0, 0, 1))
         return _process(
-            _readings(start, start + timedelta(days=1), obis=(OBIS_IMPORT,)),
-            day=day, known_registers=frozenset({OBIS_EXPORT}),
+            _readings(start, start + timedelta(days=1), obis=(left,)),
+            day=day, known_registers=frozenset({gone}),
         )
 
     hass.config.language = "de"
-    coord = _coordinator(hass, _without_feedin(DAY))
+    coord = _coordinator(hass, _without(DAY))
     (call,) = await _fetch(coord)
-    # Consumption is there, so the text must not claim that nothing was recorded.
+    # The other register is there, so the text must not claim that nothing was
+    # recorded.
     assert (
-        "hat den ganzen Tag keine Zählerstände für Einspeisung (2.8.0) "
-        "aufgezeichnet" in call.args[1]
+        f"hat den ganzen Tag keine Zählerstände für {name} aufgezeichnet"
+        in call.args[1]
     )
     following = DAY + timedelta(days=1)
-    coord._client.result = _without_feedin(following)
+    coord._client.result = _without(following)
     assert await _fetch(coord, following) == []
     assert coord.data[SENSOR_DATE] == following.isoformat()
+
+
+async def test_a_day_without_import_publishes_the_feedin(hass: HomeAssistant):
+    coord = _coordinator(
+        hass,
+        _process(
+            _readings(MIDNIGHT, CLOSING, obis=(OBIS_EXPORT,)),
+            known_registers=frozenset({OBIS_IMPORT, OBIS_EXPORT}),
+        ),
+    )
+    await _fetch(coord)
+    assert coord.data[SENSOR_DAILY_FEEDIN_TOTAL] == pytest.approx(1.92)
+    assert coord.data[SENSOR_METER_FEEDIN_PREV_DAY_CLOSE] == pytest.approx(501.92)
+    # Never 0, which Home Assistant would read as a meter reset.
+    assert {
+        key for key, value in coord.data.items() if value is None
+    } == {
+        SENSOR_DAILY_CONSUMPTION_TOTAL,
+        SENSOR_METER_CONSUMPTION_PREV_DAY_CLOSE,
+        *(f"daily_consumption_slot_{n}" for n in (1, 2, 3)),
+        *(f"meter_consumption_switch_{n}" for n in (1, 2, 3, 4)),
+    }
+
+
+async def test_placeholders_do_not_count_as_the_other_registers_readings(
+    hass: HomeAssistant,
+):
+    # The feed-in needs no reading at 17:00, but it has none there either.
+    _title, message = await _german_notice(
+        hass,
+        _process(
+            _with_placeholders(
+                _readings(MIDNIGHT, CLOSING), _gap(AT_17 - 4 * STEP, 8)
+            )
+        ),
+    )
+    assert "hat von 16:00 bis 17:45 Uhr keine Zählerstände aufgezeichnet" in message
 
 
 async def test_waiting_for_the_closing_reading_is_no_failure(hass: HomeAssistant):
@@ -730,6 +870,33 @@ def test_the_export_matches_the_nightly_values():
         "value": 1006.9,
         "max_deviation": 0.2,
     }
+
+
+def test_a_placeholder_is_marked_but_stays_in_the_raw_data(tmp_path):
+    readings = _with_placeholders(_readings(MIDNIGHT, CLOSING), [AT_17])
+    wb, (summary,) = _workbook(tmp_path, readings)
+    assert summary.zone_consumptions == _process(readings).zone_totals
+    assert _marks(wb["Tarifzonen"], DAY)["Bezug 17:00 (kWh)"] == INTERPOLATED
+    assert _status(wb)[0].startswith("Dem SMGW fehlt 1 benötigter Zählerstand.")
+    raw = [[cell.value for cell in row] for row in wb["Rohdaten"].iter_rows()]
+    assert len(raw) == len(readings) + 1
+    assert [row[5] for row in raw if row[0] == "2026-12-26 17:00:00"] == [
+        "not_present", "not_present",
+    ]
+
+
+def test_the_export_shows_a_day_without_closing_like_the_nightly_fetch():
+    # Nothing recorded from 21:00 to 03:00.
+    outage = _gap(datetime(2026, 12, 26, 21, 0, 1), 24)
+    readings = _readings(MIDNIGHT, CLOSING + timedelta(days=1), without=outage)
+    today, tomorrow = build_daily_summary(readings, lambda _day: ZONES)
+    for summary in (today, tomorrow):
+        nightly = _process(readings, day=summary.day)
+        assert summary.zone_consumptions == nightly.zone_totals
+        assert summary.import_end == nightly.import_boundaries[-1]
+        assert summary.consumption_total is nightly.daily_import_total is None
+    assert today.zone_consumptions["HT"] is not None
+    assert tomorrow.zone_consumptions["ST"] is not None
 
 
 def test_the_workbook_colours_a_missing_switch_reading(tmp_path):
@@ -842,7 +1009,8 @@ def test_days_without_a_row_are_named_too(tmp_path):
     last = MIDNIGHT + timedelta(days=5)
     outage = _gap(datetime(2026, 12, 27, 10, 0, 1), 3 * 96)
     wb, summary = _workbook(tmp_path, _readings(MIDNIGHT, last, without=outage))
-    assert [s.day.day for s in summary] == [26, 30]
+    # The 27th still has its first window, the two days after it have nothing.
+    assert [s.day.day for s in summary] == [26, 27, 30]
     assert "Betroffene Tage: 2026-12-27 bis 2026-12-30." in _status(wb)[0]
 
 
