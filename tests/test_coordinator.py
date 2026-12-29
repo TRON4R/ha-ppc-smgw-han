@@ -386,6 +386,7 @@ async def test_delivered_registers_are_remembered(
         "meter": "M",
         "obis": sorted([OBIS_EXPORT, OBIS_IMPORT]),
     }
+    assert coord.known_registers == {OBIS_IMPORT, OBIS_EXPORT}
     # The meter number stays out of coordinator.data, which the diagnostics
     # file shows in full.
     assert "_registers" not in coord.data

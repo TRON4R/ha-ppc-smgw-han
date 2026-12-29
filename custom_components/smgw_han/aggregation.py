@@ -288,15 +288,19 @@ def incomplete_days(
     zones_for: Callable[[date], TariffZones],
     start: datetime,
     end: datetime,
+    known_registers: frozenset[str] = frozenset(),
 ) -> dict[date, dict[str, MissingReading]]:
     """The days of an export that lack a reading the gateway should have.
 
     Only boundaries inside the requested range count: a range starting at
     10:00 has no 00:00 reading for its first day, and nothing is missing. A
     range ending at 00:15 closes the day before and does not touch the next.
-    Only registers that occur in the export are looked at. The readings of a
-    day are keyed like :attr:`DailySummary.interpolated_import`, those of the
-    feed-in register with an "export " in front.
+    Only registers the meter has are looked at: those that occur in the export
+    and ``known_registers``, the ones it has delivered before. Without the
+    latter, a register missing in the whole range would pass for one the meter
+    lacks, and the export would call itself complete. The readings of a day are
+    keyed like :attr:`DailySummary.interpolated_import`, those of the feed-in
+    register with an "export " in front.
     """
     registers = {
         obis: _by_day([r for r in readings if r.obis_code == obis])
@@ -316,7 +320,7 @@ def incomplete_days(
             (OBIS_IMPORT, "", {**edges, **switches}),
             (OBIS_EXPORT, "export ", edges),
         ):
-            if not registers[obis]:
+            if not registers[obis] and obis not in known_registers:
                 continue
             near = _near(registers[obis], day)
             for label, moment in boundaries.items():

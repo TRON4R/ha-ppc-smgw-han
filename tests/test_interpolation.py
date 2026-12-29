@@ -835,13 +835,13 @@ def _marks(sheet, day: date) -> dict[str, str]:
     }
 
 
-def _workbook(tmp_path, readings, start=MIDNIGHT, end=None):
+def _workbook(tmp_path, readings, start=MIDNIGHT, end=None, known=frozenset()):
     """The workbook of an export from ``start`` to ``end`` (default: all)."""
     path = tmp_path / "out.xlsx"
     summary = build_daily_summary(readings, lambda _day: ZONES)
     gaps = incomplete_days(
         readings, lambda _day: ZONES, start,
-        end or max(r.timestamp for r in readings),
+        end or max(r.timestamp for r in readings), known,
     )
     write_xlsx(path, readings, summary, {**META, "incomplete_days": gaps})
     return load_workbook(path), summary
@@ -1028,8 +1028,39 @@ def test_the_chosen_range_is_not_a_gap(tmp_path):
 
 def test_a_meter_without_feedin_lacks_nothing(tmp_path):
     readings = _readings(MIDNIGHT, CLOSING, obis=(OBIS_IMPORT,))
-    wb, _summary = _workbook(tmp_path, readings)
+    wb, _summary = _workbook(tmp_path, readings, known=frozenset({OBIS_IMPORT}))
     assert len(_status(wb)) == 1
+    assert _marks(wb["Tarifzonen"], DAY) == {}
+
+
+@pytest.mark.parametrize(
+    ("left", "tariff", "closing"),
+    [
+        (OBIS_IMPORT, {"Einspeisung gesamt (kWh)"}, "2.8.0 Einspeisung (kWh)"),
+        (
+            OBIS_EXPORT,
+            {
+                *(f"Bezug {t:%H:%M} (kWh)" for t, _name in ZONES),
+                "Bezug Folgetag 00:00 (kWh)",
+                *(f"Verbrauch {name} (kWh)" for name in ("NT", "ST", "HT")),
+                "Gesamtverbrauch 00:00-24:00 (kWh)",
+            },
+            "1.8.0 Bezug (kWh)",
+        ),
+    ],
+)
+def test_a_known_register_missing_in_the_whole_export_is_a_gap(
+    tmp_path, left, tariff, closing
+):
+    # The export itself does not show that the meter has the other register.
+    readings = _readings(MIDNIGHT, CLOSING, obis=(left,))
+    wb, _summary = _workbook(
+        tmp_path, readings, known=frozenset({OBIS_IMPORT, OBIS_EXPORT})
+    )
+    assert "unvollständig" in _status(wb)[0]
+    assert "Betroffene Tage: 2026-12-26." in _status(wb)[0]
+    assert _marks(wb["Tarifzonen"], DAY) == dict.fromkeys(tariff, UNKNOWN)
+    assert _marks(wb["Tagesendwerte"], DAY) == {closing: UNKNOWN}
 
 
 # --- texts -------------------------------------------------------------------
