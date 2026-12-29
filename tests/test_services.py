@@ -63,6 +63,7 @@ class FakeCoordinator:
     target_meter_id = "1lgz0072999211"
     device_name = None  # unnamed: filenames stay as they were pre-3.5.2
     firmware_version = None
+    known_registers = frozenset()
     tariff_zones = [(time(0, 0), "Go"), (time(5, 0), "Standard")]
 
     async def async_download_cms(self, from_dt, to_dt):

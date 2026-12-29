@@ -809,7 +809,8 @@ async def run_export(
             "to": to_str,
             "incomplete_days": (
                 await hass.async_add_executor_job(
-                    incomplete_days, with_neighbours, zones_for, from_dt, to_dt
+                    incomplete_days, with_neighbours, zones_for, from_dt, to_dt,
+                    coordinator.known_registers,
                 )
                 if do_xlsx
                 else {}

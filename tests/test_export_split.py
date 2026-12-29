@@ -176,6 +176,7 @@ class SliceGateway:
     target_meter_id = "1lgz0072999211"
     device_name = None
     firmware_version = None
+    known_registers = frozenset({OBIS_IMPORT, OBIS_EXPORT})
 
     def __init__(self, readings, *, empty_before=None, fail_at=None, error=None):
         self.readings = readings
@@ -655,6 +656,40 @@ async def test_a_day_is_the_same_in_a_short_and_a_long_export(
     wb = load_workbook(next(_export_dir(hass, one_day).glob("*.xlsx")))
     assert wb["Rohdaten"].max_row == len(requested) + 1
     assert len(list(_export_dir(hass, one_day).glob("*.cms"))) == 1
+
+
+@pytest.mark.parametrize("gone", [OBIS_IMPORT, OBIS_EXPORT])
+@freeze_time("2026-12-20 12:00:00+01:00")
+async def test_a_day_without_a_register_is_marked_in_every_export(
+    hass: HomeAssistant, gone
+):
+    """Whatever the range, the workbook says the same about the day."""
+    readings = [
+        r for r in _series(EDGE_DAY - timedelta(days=1), 4)
+        if r.obis_code != gone
+        or not OPENING - 8 * STEP <= r.timestamp <= CLOSING + 8 * STEP
+    ]
+    seen = []
+    for first, days in ((EDGE_DAY, 1), (EDGE_DAY - timedelta(days=1), 3)):
+        response = await _export_days(hass, SliceGateway(readings), first, days)
+        wb = load_workbook(next(_export_dir(hass, response).glob("*.xlsx")))
+        rows = {
+            name: [
+                (cell.value, cell.fill.fill_type, cell.fill.start_color.rgb)
+                for cell in row
+            ]
+            for name in ("Tagesendwerte", "Tarifzonen")
+            for row in wb[name].iter_rows(min_row=2)
+            if row[0].value == EDGE_DAY.isoformat()
+        }
+        status = [
+            str(cell.value) for cell in wb["Definition"]["A"]
+            if "Betroffene Tage" in str(cell.value)
+        ]
+        assert len(status) == 1
+        assert any(fill == "solid" for _v, fill, _c in rows["Tarifzonen"])
+        seen.append(rows)
+    assert seen[0] == seen[1]
 
 
 @freeze_time("2026-12-20 12:00:00+01:00")

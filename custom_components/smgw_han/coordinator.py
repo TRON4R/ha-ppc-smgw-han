@@ -936,7 +936,7 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 yesterday,
                 zones=self.tariff_zones_for(yesterday),
                 target_meter_id=target_meter_id,
-                known_registers=frozenset(self._known_registers),
+                known_registers=self.known_registers,
             )
         except SmgwAuthError as err:
             raise ConfigEntryAuthFailed(
@@ -1297,6 +1297,11 @@ class SmgwCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def target_meter_id(self) -> str | None:
         """The configured meter id for this entry (one meter per entry)."""
         return self.config_entry.data.get(CONF_METER_ID)
+
+    @property
+    def known_registers(self) -> frozenset[str]:
+        """The registers (OBIS codes) the meter has delivered so far."""
+        return frozenset(self._known_registers)
 
     @property
     def device_name(self) -> str | None:
