@@ -67,7 +67,12 @@ from .const import (
 from .downloads import export_links, new_export_dir, valid_until_label
 from .export_files import write_cms_zip, write_readings_csv, write_xlsx
 from .gateway_id import gateway_id_from_cms
-from .smgw_client import MeterReading, TariffZones, _visible_text, utc_instant
+from .smgw_client import (
+    MeterReading,
+    _visible_text,
+    midnight_neighbour_ranges,
+    utc_instant,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -413,42 +418,35 @@ def _write_export_files(
     return written
 
 
-def _merge_and_aggregate(
-    part_readings: list[list[MeterReading]],
-    zones_for: Callable[[date], TariffZones],
-) -> tuple[list[MeterReading], list[DailySummary]]:
-    """Merge the parts' readings, build the daily summary (blocking).
+def _merge_parts(part_readings: list[list[MeterReading]]) -> list[MeterReading]:
+    """Merge the parts' readings (blocking).
 
     CPU-bound on large ranges, so it belongs off the event loop. Neighbouring
     parts overlap by :data:`EXPORT_PART_OVERLAP`; a reading both deliver is
     kept once, identified by its real moment (UTC) and register, so the two
     passes of the repeated autumn hour stay apart. The summary runs over the
     merged readings, so a day at a seam gets its boundaries from both sides.
-    ``zones_for`` is the coordinator's snapshotted resolver, so each day is
-    split by the layout that was valid on it even when the range crosses a
-    scheduled change.
     """
     if len(part_readings) == 1:
-        readings = part_readings[0]  # already in parser order, as before
-    else:
-        seen: dict[tuple[datetime, str], float] = {}
-        readings = []
-        for part in part_readings:
-            for reading in part:
-                key = (utc_instant(reading.timestamp), reading.obis_code)
-                if key in seen:
-                    if seen[key] != reading.value:
-                        _LOGGER.warning(
-                            "Two parts disagree on %s %s: %s vs %s; the "
-                            "first is kept",
-                            reading.obis_code, reading.timestamp,
-                            seen[key], reading.value,
-                        )
-                    continue
-                seen[key] = reading.value
-                readings.append(reading)
-        readings.sort(key=lambda r: (utc_instant(r.timestamp), r.obis_code))
-    return readings, build_daily_summary(readings, zones_for)
+        return part_readings[0]  # already in parser order, as before
+    seen: dict[tuple[datetime, str], float] = {}
+    readings: list[MeterReading] = []
+    for part in part_readings:
+        for reading in part:
+            key = (utc_instant(reading.timestamp), reading.obis_code)
+            if key in seen:
+                if seen[key] != reading.value:
+                    _LOGGER.warning(
+                        "Two parts disagree on %s %s: %s vs %s; the "
+                        "first is kept",
+                        reading.obis_code, reading.timestamp,
+                        seen[key], reading.value,
+                    )
+                continue
+            seen[key] = reading.value
+            readings.append(reading)
+    readings.sort(key=lambda r: (utc_instant(r.timestamp), r.obis_code))
+    return readings
 
 
 class _Progress:
@@ -667,6 +665,44 @@ async def _download_parts(
     return parts, skipped
 
 
+async def _fetch_midnight_neighbours(
+    hass: HomeAssistant,
+    coordinator,
+    readings: list[MeterReading],
+    from_dt: datetime,
+    to_dt: datetime,
+) -> list[MeterReading]:
+    """The readings beyond a missing midnight at the edge of the export.
+
+    Without them a day would be incomplete as the first or last day of an
+    export, but complete in the nightly fetch and in a longer export. They
+    serve the daily summary only: the files and the response hold exactly the
+    requested range. An ordinary export makes no extra request, and a failed
+    one is logged and leaves that midnight without a value.
+    """
+    found: list[MeterReading] = []
+    for start, end in await hass.async_add_executor_job(
+        midnight_neighbour_ranges, readings, from_dt, to_dt
+    ):
+        _LOGGER.info(
+            "Midnight reading missing at the edge of the export, fetching its "
+            "neighbours %s .. %s", start, end,
+        )
+        await asyncio.sleep(EXPORT_PART_PAUSE_S)
+        try:
+            content, _name = await _fetch_part(coordinator, start, end)
+            if content:
+                found += await hass.async_add_executor_job(
+                    parse_cms_readings, content
+                )
+        except Exception as err:  # the export itself is already complete
+            _LOGGER.warning(
+                "Could not fetch the readings %s .. %s around a missing "
+                "midnight reading: %s", start, end, err,
+            )
+    return found
+
+
 def _gap_error(
     hass: HomeAssistant, ranges: list[tuple[datetime, datetime]], index: int
 ) -> HomeAssistantError:
@@ -718,8 +754,18 @@ async def run_export(
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="no_data_in_range"
         )
-    readings, daily_summary = await hass.async_add_executor_job(
-        _merge_and_aggregate, [part.readings for part in parts], zones_for
+    readings = await hass.async_add_executor_job(
+        _merge_parts, [part.readings for part in parts]
+    )
+    # Only for the values per day, never for the files' raw readings.
+    with_neighbours = readings + await _fetch_midnight_neighbours(
+        hass, coordinator, readings, from_dt, to_dt
+    )
+    # ``zones_for`` is the coordinator's snapshotted resolver, so each day is
+    # split by the layout that was valid on it even when the range crosses a
+    # scheduled change.
+    daily_summary = await hass.async_add_executor_job(
+        build_daily_summary, with_neighbours, zones_for, from_dt, to_dt
     )
     tracker.set(_DOWNLOAD_SHARE + (1 - _DOWNLOAD_SHARE) / 2)
 
@@ -763,7 +809,7 @@ async def run_export(
             "to": to_str,
             "incomplete_days": (
                 await hass.async_add_executor_job(
-                    incomplete_days, readings, zones_for, from_dt, to_dt
+                    incomplete_days, with_neighbours, zones_for, from_dt, to_dt
                 )
                 if do_xlsx
                 else {}

@@ -4,7 +4,8 @@ Unlike :func:`smgw_client.SmgwClient._process_readings` (which rejects a target
 day without any usable value or with contradicting readings), this module
 aggregates an arbitrary multi-day range and leaves missing values as ``None``
 so a single incomplete day never aborts the whole export. A short gap is
-interpolated exactly like in the nightly fetch. The daily-end-value
+interpolated exactly like in the nightly fetch, and a day without a closing
+reading still shows the values that do not need it. The daily-end-value
 and tariff-zone layout mirrors the standalone ``smgw_tagesendwerte_to_excel``
 script the owner already uses.
 """
@@ -17,6 +18,7 @@ from datetime import date, datetime, timedelta
 
 from .const import OBIS_EXPORT, OBIS_IMPORT
 from .smgw_client import (
+    READING_GRID,
     InterpolatedReading,
     MeterReading,
     MissingReading,
@@ -141,6 +143,8 @@ def _near(
 def build_daily_summary(
     readings: list[MeterReading],
     zones_for: Callable[[date], TariffZones],
+    start: datetime | None = None,
+    end: datetime | None = None,
 ) -> list[DailySummary]:
     """Aggregate raw readings into one :class:`DailySummary` per calendar day.
 
@@ -152,8 +156,11 @@ def build_daily_summary(
     whole point of scheduling one (see zone_schedule.py). For a range without
     a change it simply returns the same list for every day.
 
-    Days are taken from the span of timestamps present in ``readings``. A day
-    is included only if at least one of its computed values is available.
+    ``start`` and ``end`` are the requested range; ``readings`` may reach
+    beyond it (the neighbours of a missing midnight), but only days inside it
+    get a row. Without them the span of ``readings`` counts. A day is included
+    if it has a closing value, or if that one is missing in the gateway's data
+    and at least one tariff window is complete (the rule of the nightly fetch).
     """
     if not readings:
         return []
@@ -161,8 +168,11 @@ def build_daily_summary(
     import_by_day = _by_day([r for r in readings if r.obis_code == OBIS_IMPORT])
     export_by_day = _by_day([r for r in readings if r.obis_code == OBIS_EXPORT])
 
-    first_day = min(r.timestamp for r in readings).date()
-    last_day = max(r.timestamp for r in readings).date()
+    first = min(r.timestamp for r in readings)
+    last = max(r.timestamp for r in readings)
+    start, end = start or first, end or last
+    first_day = max(first, start).date()
+    last_day = min(last, end).date()
 
     summaries: list[DailySummary] = []
     day = first_day
@@ -250,11 +260,22 @@ def build_daily_summary(
             interpolated_zones=interpolated_zones,
         )
 
-        # Only include days that actually have a closing (end) value. The last
-        # day of a range typically has just a start reading and no end value
-        # yet; such an incomplete boundary day would otherwise show up as a
-        # confusing date-only row.
-        if summary.import_end is not None or summary.export_end is not None:
+        # The last day of a range typically has just a start reading, because
+        # the range ends before its closing one. Such an incomplete boundary
+        # day would show up as a confusing date-only row. A day whose closing
+        # reading lies inside the range but is missing keeps what is left of
+        # it, like in the nightly fetch.
+        if (
+            summary.import_end is not None
+            or summary.export_end is not None
+            or (
+                boundary_times[-1] <= end
+                and any(
+                    a is not None and b is not None
+                    for a, b in zip(boundary_vals, boundary_vals[1:])
+                )
+            )
+        ):
             summaries.append(summary)
 
         day = next_day
@@ -271,7 +292,8 @@ def incomplete_days(
     """The days of an export that lack a reading the gateway should have.
 
     Only boundaries inside the requested range count: a range starting at
-    10:00 has no 00:00 reading for its first day, and nothing is missing.
+    10:00 has no 00:00 reading for its first day, and nothing is missing. A
+    range ending at 00:15 closes the day before and does not touch the next.
     Only registers that occur in the export are looked at. The readings of a
     day are keyed like :attr:`DailySummary.interpolated_import`, those of the
     feed-in register with an "export " in front.
@@ -282,8 +304,9 @@ def incomplete_days(
     }
     result: dict[date, dict[str, MissingReading]] = {}
     day = start.date()
-    while day <= end.date():
-        opening = datetime(day.year, day.month, day.day, 0, 0, 1)
+    while (
+        opening := datetime(day.year, day.month, day.day, 0, 0, 1)
+    ) + READING_GRID <= end:
         edges = {"start": opening, "end": opening + timedelta(days=1)}
         switches = {
             t.strftime("%H:%M"): opening.replace(hour=t.hour, minute=t.minute)

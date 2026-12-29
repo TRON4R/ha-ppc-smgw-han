@@ -143,6 +143,38 @@ def test_day_without_end_value_is_excluded():
     assert build_daily_summary(readings, _fixed(GO_ZONES)) == []
 
 
+def test_a_missing_closing_reading_keeps_the_zones_before_it():
+    # The day's end lies inside the export, only its reading is missing: the
+    # zones that do not need it stay, like in the nightly fetch.
+    readings = [
+        _imp(datetime(2026, 5, 15, 0, 0, 1), 1000.0),
+        _imp(datetime(2026, 5, 15, 5, 0, 1), 1002.5),
+        _imp(datetime(2026, 5, 16, 5, 0, 1), 1012.0),
+        _imp(datetime(2026, 5, 17, 0, 0, 1), 1020.0),
+    ]
+    first, second = build_daily_summary(readings, _fixed(GO_ZONES))
+    assert first.zone_consumptions == {"Go": 2.5, "Standard": None}
+    assert first.consumption_total is None
+    assert first.import_end is None
+    assert second.zone_consumptions == {"Go": None, "Standard": 8.0}
+
+
+def test_only_days_of_the_requested_range_get_a_row():
+    readings = [
+        _imp(datetime(2026, 5, 14, 5, 0, 1), 990.0),
+        _imp(datetime(2026, 5, 15, 0, 0, 1), 1000.0),
+        _imp(datetime(2026, 5, 15, 5, 0, 1), 1002.5),
+        _imp(datetime(2026, 5, 16, 0, 15, 1), 1010.0),
+    ]
+    start, end = datetime(2026, 5, 15), datetime(2026, 5, 16, 0, 15)
+    out = build_daily_summary(readings, _fixed(GO_ZONES), start, end)
+    assert [s.day for s in out] == [start.date()]
+    # The same day cut off in the evening has no closing reading to miss.
+    assert build_daily_summary(
+        readings[:-1], _fixed(GO_ZONES), start, datetime(2026, 5, 15, 20, 0)
+    ) == []
+
+
 def test_missing_tariff_switch_leaves_partial_values_none():
     # Start + end present but no reading near the tariff switch time.
     readings = [

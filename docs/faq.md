@@ -293,6 +293,8 @@ Wird der zweite Zähler über dasselbe SMGW ausgelesen, erkennt die Integration 
 
 Das SMGW speichert alle 15 Minuten einen Zählerstand. Läuft genau in diesem Moment ein Selbsttest oder fällt das SMGW kurz aus, fehlt dieser Zählerstand dauerhaft, auch in der signierten CMS-Datei. Den Selbsttest startet das SMGW von selbst; an zwei untersuchten Geräten lief er alle 28 Tage und dauerte rund zwei Minuten. Verbrauch geht dabei nicht verloren, der Zähler zählt weiter.
 
+Manchmal trägt das SMGW an der fehlenden Stelle noch einmal den vorherigen Zählerstand ein und kennzeichnet ihn als „nicht vorhanden" (in den exportierten Rohdaten `not_present`). Die Integration behandelt ihn genauso wie einen fehlenden Zählerstand.
+
 Für die Tageswerte braucht die Integration nur die Zählerstände um Mitternacht und an deinen Umschaltzeiten. Fehlt davon einer, kommt es auf die Größe der Lücke an:
 
 | Lücke | Sensoren | Excel-Export |

@@ -204,18 +204,48 @@ def test_unknown_feedin_register_still_means_no_pv():
     assert daily.export_next_midnight == 0.0
 
 
-def test_known_import_register_without_any_reading_rejects_the_day():
+def test_known_import_register_without_any_reading_is_unknown():
     # Mirror case: a two-way meter without a single 1.8.0 reading today is
     # not an export-only meter. Publishing 0 would drop "Zählerstand
     # Verbrauch" to 0 and book the next real reading as consumption in full.
+    # The feed-in does not depend on it and is published.
     readings = [
         _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 400.0),
         _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 405.0),
     ]
-    with pytest.raises(SmgwNoDataError, match="delivered them before"):
-        _client()._process_readings(
-            date(2026, 5, 15), readings, GO_ZONES, BOTH_REGISTERS
-        )
+    daily = _client()._process_readings(
+        date(2026, 5, 15), readings, GO_ZONES, BOTH_REGISTERS
+    )
+    assert daily.daily_export_total == 5.0
+    assert daily.export_next_midnight == 405.0
+    assert daily.import_boundaries == [None, None, None]
+    assert daily.zone_totals == {"Go": None, "Standard": None}
+    assert daily.daily_import_total is None
+    assert [m.obis_code for m in daily.missing] == [OBIS_IMPORT] * 3
+
+
+def test_import_without_usable_reading_keeps_the_feedin():
+    # Same with import readings that no value can be calculated from.
+    readings = [
+        _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_EXPORT, 400.0),
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_IMPORT, 1005.0),
+        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_EXPORT, 405.0),
+    ]
+    daily = _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+    assert daily.daily_export_total == 5.0
+    assert daily.import_boundaries == [None, None, None]
+
+
+def test_nothing_usable_in_either_register_rejects_the_day():
+    readings = [
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_IMPORT, 1005.0),
+        _mr(datetime(2026, 5, 15, 12, 0, 1), OBIS_EXPORT, 402.0),
+    ]
+    with pytest.raises(SmgwNoDataError, match="Missing required"):
+        _client()._process_readings(date(2026, 5, 15), readings, GO_ZONES)
+    # A meter without PV has no feed-in to publish instead.
+    with pytest.raises(SmgwNoDataError, match="Missing required"):
+        _client()._process_readings(date(2026, 5, 15), readings[:1], GO_ZONES)
 
 
 def test_export_only_meter_stays_export_only_without_known_import():
@@ -304,19 +334,21 @@ def test_invalid_inner_boundary_is_logged(caplog):
     assert "invalid" in caplog.text.lower()
 
 
-def test_not_present_anchor_does_not_warn(caplog):
-    # "not_present" is a carried-forward placeholder on a cumulative register
-    # and must stay silent (deliberately distinct from "invalid").
+def test_not_present_anchor_is_a_missing_reading(caplog):
+    # "not_present" is a placeholder that repeats the previous reading, not a
+    # measurement (deliberately distinct from "invalid").
     readings = [
         _mr(datetime(2026, 5, 15, 0, 0, 1), OBIS_IMPORT, 1000.0),
         _mr(datetime(2026, 5, 15, 5, 0, 1), OBIS_IMPORT, 1002.5),
-        _mr(datetime(2026, 5, 16, 0, 0, 1), OBIS_IMPORT, 1010.0, "not_present"),
+        _mr(datetime(2026, 5, 16, 0, 0, 0), OBIS_IMPORT, 1010.0, "not_present"),
     ]
     with caplog.at_level(logging.WARNING):
         daily = _client()._process_readings(
             date(2026, 5, 15), readings, GO_ZONES
         )
-    assert daily.daily_import_total == 10.0
+    assert daily.zone_totals == {"Go": 2.5, "Standard": None}
+    assert daily.daily_import_total is None
+    assert daily.import_boundaries[-1] is None
     assert "invalid" not in caplog.text.lower()
 
 
